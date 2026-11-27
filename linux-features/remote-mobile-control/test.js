@@ -1826,6 +1826,47 @@ test("Linux remote mobile extracted-app patch rejects missing, drifted and ambig
   }
 });
 
+test("Linux Desktop app-server utility uses the persistent socket and normalizes startup probes", () => {
+  const tempApp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-app-server-host-"));
+  try {
+    const buildDir = path.join(tempApp, ".vite", "build");
+    fs.mkdirSync(buildDir, { recursive: true });
+    const main = path.join(buildDir, "early-bootstrap.js");
+    const utility = path.join(buildDir, "app-server-host.js");
+    const source = syntheticStartupCommandAppServerLaunchBundle();
+    const descriptor = remoteMobilePatchDescriptors.find(
+      ({ id }) => id === "linux-remote-mobile-app-server-remote-control",
+    );
+    fs.writeFileSync(main, source);
+    fs.writeFileSync(utility, source.replace('...e.startupCommand?.args??[]', '...e.extraArgs'));
+    assert.throws(() => descriptor.apply(tempApp), { code: "PATCH_INTEGRITY_FAILURE" });
+    assert.equal(fs.readFileSync(main, "utf8"), source);
+
+    fs.writeFileSync(utility, source);
+    assert.deepEqual(descriptor.apply(tempApp), { matched: 1, changed: 1 });
+    assert.deepEqual(descriptor.apply(tempApp), { matched: 1, changed: 0 });
+    assert.equal(fs.readFileSync(main, "utf8"), source);
+    const context = {
+      module: { exports: {} },
+      process: { platform: "linux", env: {
+        CODEX_REMOTE_CONTROL_APP_SERVER_MODE: "proxy",
+        CODEX_REMOTE_CONTROL_APP_SERVER_PROXY_SOCKET: "/home/tester/.codex/control.sock",
+      } },
+    };
+    vm.runInNewContext(`${fs.readFileSync(utility, "utf8")};module.exports=bc;`, context);
+
+    const override = "plugins.codex-app-tools@openai-bundled.mcp_servers.codex_app.enabled=true";
+    const args = Array.from(context.module.exports({}, [override]).args);
+    assert.deepEqual(args, ["-c", "features.code_mode_host=true", "app-server", "proxy",
+      "--sock", "/home/tester/.codex/control.sock", "-c", override]);
+    const startup = ["--print-startup-config", "--startup-client-info", '{"name":"codex_desktop"}'];
+    assert.deepEqual(Array.from(context.module.exports({ startupCommand: { args: startup } }).args),
+      ["-c", "features.code_mode_host=true", "app-server", "--analytics-default-enabled", ...startup]);
+  } finally {
+    fs.rmSync(tempApp, { recursive: true, force: true });
+  }
+});
+
 test("retired reasoning-summary resolver is rejected byte-identically", () => {
   const source = syntheticReasoningSummaryTurnStartBundle();
   const { result, warnings } = captureWarnings(() =>

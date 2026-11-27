@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { findMainProcessChunks, listWebviewScriptAssets, patchAssetFiles } = require("../../scripts/patches/lib/assets.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+const { PatchIntegrityError } = require("../../scripts/patches/integrity-error.js");
 
 const DEVICE_KEY_CLIENT_MARKER = "codexLinuxRemoteControlDeviceKeyClient";
 const DEVICE_KEY_IDENT = "[A-Za-z_$][\\w$]*";
@@ -431,10 +432,10 @@ function applyLinuxRemoteMobileAppServerRemoteControlExtractedAppPatch(extracted
   }
   const source = fs.readFileSync(filePath, "utf8");
   const patched = applyLinuxRemoteMobileAppServerRemoteControlPatch(source);
-  if (!hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(patched)) {
-    const reason = "incomplete app-server utility-host remote-control patch";
-    console.warn(`WARN: ${reason}`);
-    return { matched: 0, changed: 0, reason };
+  if (!hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(patched) ||
+    !patched.includes(REMOTE_MOBILE_APP_SERVER_STARTUP_GUARD_HELPER) ||
+    !patched.includes(`...${REMOTE_MOBILE_APP_SERVER_STARTUP_GUARD_MARKER}(`)) {
+    throw new PatchIntegrityError("Local app-server launch or startup check drifted in app-server-host.js");
   }
   if (patched === source) return { matched: 1, changed: 0 };
   fs.writeFileSync(filePath, patched, "utf8");
