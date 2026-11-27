@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { findMainProcessChunks, listWebviewScriptAssets, patchAssetFiles } = require("../../scripts/patches/lib/assets.js");
 const { findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
+const { PatchIntegrityError } = require("../../scripts/patches/integrity-error.js");
 
 const DEVICE_KEY_CLIENT_MARKER = "codexLinuxRemoteControlDeviceKeyClient";
 const DEVICE_KEY_IDENT = "[A-Za-z_$][\\w$]*";
@@ -405,27 +406,30 @@ function applyLinuxRemoteMobileAppServerRemoteControlExtractedAppPatch(extracted
     return { matched: 0, changed: 0, reason };
   }
 
-  const { buildDir, chunks: candidates } = mainProcess;
+  const { buildDir, chunks } = mainProcess;
+  // The utility process carries its own local CLI launcher outside the main chunks.
+  const utilityEntry = "app-server-host.js";
+  const candidates = fs.existsSync(path.join(buildDir, utilityEntry))
+    ? [...chunks, utilityEntry]
+    : chunks;
 
   let matched = 0;
-  let changed = 0;
+  const changes = [];
   for (const candidate of candidates) {
     const filePath = path.join(buildDir, candidate);
     const source = fs.readFileSync(filePath, "utf8");
-    if (
-      !source.includes(REMOTE_MOBILE_APP_SERVER_BASE_ARGS_NEEDLE) &&
-      !source.includes(REMOTE_MOBILE_APP_SERVER_REMOTE_CONTROL_MARKER)
-    ) {
-      continue;
+    const hasAnchor = source.includes(REMOTE_MOBILE_APP_SERVER_BASE_ARGS_NEEDLE) ||
+      source.includes(REMOTE_MOBILE_APP_SERVER_REMOTE_CONTROL_MARKER);
+    const patched = hasAnchor ? applyLinuxRemoteMobileAppServerRemoteControlPatch(source) : source;
+    const hasLaunch = hasAnchor && hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(patched);
+    if (candidate === utilityEntry && (!hasLaunch ||
+      !patched.includes(REMOTE_MOBILE_APP_SERVER_STARTUP_GUARD_HELPER) ||
+      !patched.includes(`...${REMOTE_MOBILE_APP_SERVER_STARTUP_GUARD_MARKER}(`))) {
+      throw new PatchIntegrityError(`Local app-server launch or startup check drifted in ${utilityEntry}`);
     }
-    const patched = applyLinuxRemoteMobileAppServerRemoteControlPatch(source);
-    if (patched !== source) {
-      matched += 1;
-      fs.writeFileSync(filePath, patched, "utf8");
-      changed += 1;
-    } else if (hasLinuxRemoteMobileLocalAppServerRemoteControlPatch(source)) {
-      matched += 1;
-    }
+    if (!hasLaunch) continue;
+    matched += 1;
+    if (patched !== source) changes.push([filePath, patched]);
   }
 
   if (matched === 0) {
@@ -433,9 +437,10 @@ function applyLinuxRemoteMobileAppServerRemoteControlExtractedAppPatch(extracted
     console.warn(
       "WARN: Could not find local Desktop app-server base args - skipping remote mobile app-server remote-control patch",
     );
-    return { matched, changed, reason };
+    return { matched, changed: 0, reason };
   }
-  return { matched, changed };
+  for (const [filePath, patched] of changes) fs.writeFileSync(filePath, patched, "utf8");
+  return { matched, changed: changes.length };
 }
 
 // Global-state key of the mobile setup completion flag (upstream
