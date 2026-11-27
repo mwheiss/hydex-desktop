@@ -95,7 +95,7 @@ for line in sys.stdin:
 ''')
     client=StdioClient({'command':sys.executable,'args':[str(script)]},timeout=.04,approval_timeout=.4)
     try:
-        client.rpc('initialize',{})
+        client.rpc('initialize',{},timeout=2)
         assert client.tool('chatgpt_execute_approved_plan',{'approval':'request-native'})['structuredContent']['job_id']=='fixture-job'
         with pytest.raises(StdioProtocolError) as error:client.rpc('ping',{})
         assert error.value.code=='NATIVE_READ_TIMEOUT' and client.closed
@@ -140,7 +140,7 @@ for line in sys.stdin:
 ''')
     client=StdioClient({'command':sys.executable,'args':[str(script)]},timeout=.04,batch_timeout=.4)
     try:
-        client.rpc('initialize',{})
+        client.rpc('initialize',{},timeout=2)
         assert client.tool('chatgpt_preview_changes',{})=={}
         with pytest.raises(StdioProtocolError) as error:client.tool('chatgpt_get_conversation',{})
         assert error.value.code=='NATIVE_READ_TIMEOUT' and client.closed
