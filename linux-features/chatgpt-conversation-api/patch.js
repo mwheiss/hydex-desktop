@@ -18,18 +18,23 @@ function chunkModules(source) {
   const marker = "export const __webpack_modules__={";
   const start = source.indexOf(marker);
   if (start < 0) throw Error("Conversation API drift: expected an rspack renderer chunk.");
-  const header = /([A-Za-z0-9_$]+|"[^"\\]*")\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)?\)\{/y;
+  // Rspack emits either method shorthand or parenthesized function properties.
+  const header = /([A-Za-z0-9_$]+|"[^"\\]*")(:\(function)?\(([A-Za-z_$][\w$]*(?:,[A-Za-z_$][\w$]*)*)?\)\{/y;
   const modules = [];
   let at = start + marker.length;
   while (source[at] !== "}") {
     header.lastIndex = at;
     const m = header.exec(source);
     if (!m) throw Error("Conversation API drift: invalid rspack module boundary.");
-    const end = findMatchingBrace(source, at + m[0].length - 1);
+    const body = at + m[0].length - 1;
+    const end = findMatchingBrace(source, body);
     if (end < 0) throw Error("Conversation API drift: unbalanced rspack module.");
-    modules.push({ id: m[1].replace(/^"|"$/g, ""), require: m[2]?.split(",")[2], start: at, end: end + 1, source: source.slice(at, end + 1) });
-    at = end + 1;
-    if (source[at] === ",") at++;
+    const next = end + 1 + (m[2] ? 1 : 0);
+    if ((m[2] && source[end + 1] !== ")") || ![",", "}"].includes(source[next])) {
+      throw Error("Conversation API drift: invalid rspack module terminator.");
+    }
+    modules.push({ id: m[1].replace(/^"|"$/g, ""), require: m[3]?.split(",")[2], body, start: at, end: next, source: source.slice(at, next) });
+    at = next + (source[next] === "," ? 1 : 0);
   }
   return modules;
 }
@@ -144,7 +149,7 @@ function patchRenderer(source, settings = {}, experimentalContracts = source) {
   }
   const capture = `const ${loader}=()=>${auth.require}(${JSON.stringify(requests[0].id)}).Request;` +
     `const ${headers}=(scope,id)=>${auth.require}(${JSON.stringify(contexts[0].module)})[${JSON.stringify(contexts[0].key)}](scope,id);` + experiments;
-  const bodyStart = auth.start + auth.source.indexOf("{") + 1;
+  const bodyStart = auth.body + 1;
   const captured = source.startsWith(capture, bodyStart);
   if (captured !== source.includes(MARK) || !captured && (auth.source.includes(loader) || auth.source.includes(headers))) {
     throw Error("Conversation API request loader is incomplete or collides with a native binding.");
