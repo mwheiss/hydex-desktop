@@ -968,6 +968,15 @@ test("patched module captures the request loader outside a shadowing account eff
   assert.equal(requestLoads, 1); assert.equal(calls.length, 1);
   assert.equal(replies.at(-1).result.conversation_id, "c1");
 });
+test("parenthesized rspack factories retain request and identity owners", () => {
+  const wrapped = CHUNK.replace(AUTH, AUTH.replace("cE1j(", "cE1j:(function(") + ")");
+  const auth = patch.chunkModules(wrapped).find(m => m.id === "cE1j");
+  assert.equal(auth.require, "n");
+  const patched = patch.patchRenderer(wrapped);
+  assert.match(patched, /cE1j:\(function\(e,t,n\)\{const hydexConversationApiNativeRequestV1/);
+  assert.equal(patch.patchRenderer(patched), patched);
+  assert.throws(() => patch.patchRenderer(wrapped.replace(AUTH.replace("cE1j(", "cE1j:(function(") + ")", AUTH.replace("cE1j(", "cE1j:(function("))), /invalid rspack module terminator/);
+});
 test("request-loader collisions and partially patched factories fail closed", () => {
   const patched = patch.patchRenderer(CHUNK);
   const capture = 'const hydexConversationApiNativeRequestV1=()=>n("Ghh3").Request;';
