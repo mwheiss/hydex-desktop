@@ -1419,3 +1419,39 @@ test('current routed follow-up owner retains local-only quota admission and fail
   assert.match(render({...props,scope:{value:{kind:'new',cloudThreadPrototype:true}}}).submitDisabledReasons,/usage-limit/);
   assert.match(render({...props,policyBlocked:true}).submitDisabledReasons,/policy-blocked/);
 });
+
+
+test("the current dispatcher keeps a nondefault dispatch context", async () => {
+  const base = requestBridgeFixture()
+    .replace("sendRequest(e,t,n)", "sendRequest(e,t,n,r)")
+    .replace('return e===`config/read`?this.sendConfigReadRequest(t,n):this.enqueueRequest(e,t,n)',
+      'return e===`config/read`&&r==null?this.sendConfigReadRequest(t,n):this.enqueueRequest(e,t,n,r)');
+  const patched = applyPatchTwice(applyHydexRequestBridgePatch, base);
+  assert.match(patched, /this\.hostId===`local`&&e===`config\/read`&&r==null/);
+  const instance = vm.runInNewContext(patched + ';new AppServerClient()', {
+    localStorage:{getItem:()=>null}, window:{},
+  });
+  instance.hostId = "local";
+  instance.enqueueRequest = (_method, _params, _options, context) => context;
+  assert.equal(await instance.sendRequest("config/read", {}, null, "scoped"), "scoped");
+  assert.equal((await instance.sendRequest("config/read", {}, null)).method, "config/read");
+  assert.equal(matchesHydexRequestBridgeContract(base.replace("&&r==null", "")), false);
+});
+
+test("the joined quota list removes only local usage limits in Full", () => {
+  const current = 'function composer(e){let scope=e.scope,thread=e.thread,host=(0,State._U)(Thread.qX,thread),usage=(0,State._U)(Limits.o,host);(0,React.useRef)(null);let lane="local"===scope.value.kind&&scope.value.cloudThreadPrototype!==!0,policy=e.policy;let list=[policy,usage].filter(Boolean);let reasons=list.join(",");return{submitDisabledReasons:reasons,isNativeWork:!0,queuedFollowUpSubmission:null,lane}}';
+  const patched = applyPatchTwice(applyHydexFullLocalSubmitGatePatch, current);
+  assert.equal(matchesHydexFullLocalSubmitGateContract(current.replace("Limits.o,host", "Limits.o,otherHost")), false);
+  const render = vm.runInNewContext(patched + ";composer", {
+    Thread:{qX:"host"}, Limits:{o:"quota"}, State:{_U:(atom,value)=>atom==="host"?value:"reserve-limit,usage-limit"},
+    React:{useRef:()=>({}),useSyncExternalStore:(_subscribe,read)=>read()},
+    localStorage:{getItem:()=>"force_full"},
+  });
+  const run = (thread, kind, cloudThreadPrototype=false) =>
+    render({thread,scope:{value:{kind,cloudThreadPrototype}},policy:"policy-blocked"}).submitDisabledReasons;
+  assert.equal(run("local", "local"), "policy-blocked,reserve-limit");
+  assert.equal(run("local", "new"), "policy-blocked,reserve-limit");
+  assert.equal(run("remote", "local"), "policy-blocked,reserve-limit,usage-limit");
+  assert.equal(run("local", "cloud"), "policy-blocked,reserve-limit,usage-limit");
+  assert.equal(run("local", "new", true), "policy-blocked,reserve-limit,usage-limit");
+});
