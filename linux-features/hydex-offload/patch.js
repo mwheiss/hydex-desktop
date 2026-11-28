@@ -419,7 +419,8 @@ function fullLocalCreditGateMatches(source) {
     const currentReact = parent && uniqueAlias(parent.region, "useRef");
     if (!currentReact) return [];
     const {scope, host: normalizedHost} = normalized[0].groups;
-    return [{...owner,result:match[1],tail:`,${match[1]}}`,scope,host:normalizedHost,react:currentReact}];
+    return [{...owner,result:match[1],tail:`,${match[1]}}`,scope,host:normalizedHost,
+      react:currentReact,reactOwnerEnd:parent.end}];
   });
 }
 
@@ -524,11 +525,21 @@ function applyHydexFullLocalCreditGatePatch(source) {
   }
   const match = matches[0];
   const helper = fullLocalPreferenceHelpers(FULL_LOCAL_MARKER);
-  const hook = `let hydexFullLocal=(0,${match.react}.useSyncExternalStore)(codexLinuxHydexFullLocalSubscribe,codexLinuxHydexFullLocalRead,()=>!1);`;
+  let react = match.react;
+  let suffix = source.slice(match.end);
+  if (match.reactOwnerEnd != null) {
+    // Read React in the composer where we found its useRef call. The inline
+    // function can redeclare the same minified name for its selected model.
+    const closingBrace = match.reactOwnerEnd - 1;
+    suffix = source.slice(match.end, closingBrace) +
+      `;function codexLinuxHydexComposerReact(){return ${react}}` + source.slice(closingBrace);
+    react = "codexLinuxHydexComposerReact()";
+  }
+  const hook = `let hydexFullLocal=(0,${react}.useSyncExternalStore)(codexLinuxHydexFullLocalSubscribe,codexLinuxHydexFullLocalRead,()=>!1);`;
   const result = `,hydexFullLocal&&(${match.scope}.value.kind===\`local\`||${match.scope}.value.kind===\`new\`&&${match.scope}.value.cloudThreadPrototype!==!0)&&${match.host}===\`local\`?` +
     `{...${match.result},sendBlocked:!1,isUsageBannerEnabled:${match.result}.imageGenerationLimit!=null,rateLimitWarningThreshold:null}:${match.result}}`;
   const region = match.opening + helper + hook + match.region.slice(match.opening.length, -match.tail.length) + result;
-  return source.slice(0, match.start) + region + source.slice(match.end);
+  return source.slice(0, match.start) + region + suffix;
 }
 
 

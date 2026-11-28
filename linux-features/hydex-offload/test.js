@@ -1369,6 +1369,32 @@ test("the selector follows same-window and cross-window routing changes and clea
 
 const {applyHydexNextTurnUpdaterAssets,applyHydexFullLocalSubmitGateAssets}=require('./patch.js');
 
+test("the inline composer hook can reuse the parent React name for its selected model", () => {
+  const original = [
+    "function composer(e){const p=React;(0,p.useRef)(null);return function(e){",
+    'let result,{hostId:m,selectedModel:p}=e,h=void 0===m?"local":m,scope=(0,state.gh)(atoms.PR);',
+    'let blocked="local"===h&&p==null;',
+    "return result={imageGenerationLimit:p,isUsageBannerEnabled:blocked,onDismissImageGenerationLimit:p,",
+    "rateLimit:p,rateLimitWarningThreshold:p,sendBlocked:blocked},result}(e)}",
+  ].join("");
+  const patched = applyHydexFullLocalCreditGatePatch(original);
+  assert.notEqual(patched, original);
+  let subscriptions = 0;
+  const composer = vm.runInNewContext(patched + ";composer", {
+    React: {
+      useRef() { return { current: null }; },
+      useSyncExternalStore(subscribe, read) { subscriptions++; return read(); },
+    },
+    state: { gh: () => ({ value: { kind: "local" } }) },
+    atoms: { PR: {} },
+    localStorage: { getItem: () => null },
+  });
+  const model = { name: "test-model" };
+  assert.equal(composer({ selectedModel: model }).imageGenerationLimit, model);
+  assert.equal(subscriptions, 1);
+  assert.equal(applyHydexFullLocalCreditGatePatch(patched), patched);
+});
+
 test('Full credit admission remains valid inside an inline rspack hook',()=>{
   const original='const useUsage='+fullLocalUsageFixture().replace('function localUsage(e)','function(e)')+';';
   const patched=applyHydexFullLocalCreditGatePatch(original);
