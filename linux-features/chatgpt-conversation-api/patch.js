@@ -104,8 +104,11 @@ function patchRenderer(source, settings = {}, experimentalContracts = source) {
   // authenticatedAccountId/authenticatedUserId comparisons are proven here.
   if (accountModule && !accountModule.source.includes("authenticatedUserId")) throw Error("Conversation API drift: account identity contract changed.");
   for (const contract of ["/conversation/{conversation_id}", "/conversations/batch", "/gizmos/{gizmo_id}/conversations", "/gizmos/snorlax/sidebar",
-    "/conversation/id/{conversation_id}/rename", "/conversations/{conversation_id}/messages", 'Request.safePost("/projects"', "ChatGPT-Account-ID"]) {
+    "/conversation/id/{conversation_id}/rename", "/conversations/{conversation_id}/messages", "ChatGPT-Account-ID"]) {
     if (!source.includes(contract)) throw Error(`Conversation API drift: missing native contract ${contract}.`);
+  }
+  if (!source.includes('Request.safePost("/projects"') && !experimentalContracts.includes('Request.safePost("/projects"')) {
+    throw Error("Conversation API drift: missing native project creation contract.");
   }
   if (!/exclude_conversation_origin:[^,{};]{1,120}"tpp"/.test(source)) throw Error("Conversation API drift: native Work-chat exclusion changed.");
   const { scope } = anchor.groups;
@@ -177,11 +180,16 @@ function patchExtracted(extractedDir, { feature } = {}) {
   if (feature?.settings?.experimentalChatWrites && importers.length !== 1) throw Error("Conversation API drift: expected one native history importer.");
   const accountHeaders = feature?.settings?.experimentalChatWrites ? find(assets, s => s.includes('"X-OpenAI-Expected-Account-Id"')) : [];
   if (feature?.settings?.experimentalChatWrites && !accountHeaders.length) throw Error("Conversation API drift: native expected-account header is missing.");
+  const projectRoutes = renderer[0].source.includes('Request.safePost("/projects"')
+    ? renderer
+    : find(assets, s => s.includes('Request.safePost("/projects"'));
+  if (projectRoutes.length !== 1) throw Error("Conversation API drift: expected one native project creation bundle.");
+  const nativeContracts = [...projectRoutes, ...importers, ...accountHeaders].map(record => record.source).join("\n");
   // Precompute every result before writing anything: drift leaves all bytes intact.
   const edits = [
     [main[0], patchMain(main[0].source, feature?.settings)],
     [preload, patchPreload(preload.source)],
-    [renderer[0], patchRenderer(renderer[0].source, feature?.settings, importers[0] ? importers[0].source + accountHeaders.map(record => record.source).join("\n") : undefined)],
+    [renderer[0], patchRenderer(renderer[0].source, feature?.settings, nativeContracts)],
   ];
   const changed = edits.filter(([original, next]) => original.source !== next);
   for (const [original, next] of changed) fs.writeFileSync(original.file, next);

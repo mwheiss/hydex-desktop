@@ -1408,6 +1408,39 @@ test('Full credit admission remains valid inside an inline rspack hook',()=>{
   assert.equal(usage({scope:{value:{kind:'local'}},hostId:'local'}).sendBlocked,false);
 });
 
+test("split composer credit hook reads React and task location from their owning scopes", () => {
+  const original = [
+    "const modules={composer(e,t,n){n.d(t,{ComposerContent:()=>render});",
+    'const react=n("react"),hooks=n("hooks"),scopes=n("scopes"),jsx=n("jsx");',
+    "function badge(e){let {isCloudTask:v,recoveryNotices:w,...c}=e;",
+    'return function(e){let result,{hostId:m,selectedModel:p}=e,h=void 0===m?"local":m,g=(0,hooks.gh)(scopes.u);',
+    'let {userId:v}=n("account"),blocked="local"===h&&v!=null||m==="remote";',
+    "return result={imageGenerationLimit:null,isUsageBannerEnabled:blocked,onDismissImageGenerationLimit:null,",
+    "rateLimit:null,rateLimitWarningThreshold:null,sendBlocked:blocked},result}({hostId:c.hostId,selectedModel:null})}",
+    'function render(r,hostId){(0,react.useRef)(null);return (0,jsx.jsx)(badge,{isCloudTask:"cloud"===r,recoveryNotices:[],hostId})}}};',
+  ].join("");
+  const patched = applyHydexFullLocalCreditGatePatch(original);
+  assert.notEqual(patched, original);
+  assert.equal(applyHydexFullLocalCreditGatePatch(patched), patched);
+  const load = (id) => ({
+    react: { useRef() {}, useSyncExternalStore(_subscribe, read) { return read(); } },
+    hooks: { gh() {} },
+    scopes: { u: {} },
+    jsx: { jsx(Component, props) { return Component(props); } },
+    account: { userId: "signed-in" },
+  })[id];
+  load.d = (target, entries) => {
+    for (const [name, get] of Object.entries(entries)) Object.defineProperty(target, name, { get });
+  };
+  const exports = {};
+  vm.runInNewContext(patched + ";modules.composer({}, exports, load);", {
+    exports, load, localStorage: { getItem: () => "force_full" },
+  });
+  assert.equal(exports.ComposerContent("local", "local").sendBlocked, false);
+  assert.equal(exports.ComposerContent("cloud", "local").sendBlocked, true);
+  assert.equal(exports.ComposerContent("local", "remote").sendBlocked, true);
+});
+
 test('split model updater copies are all patched and remain idempotent',()=>{
   withTempDir(root=>{
     for(const name of ['async/first.js','async/second.js'])writeWebviewAsset(root,name,localComposerFixture());
