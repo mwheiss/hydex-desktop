@@ -294,7 +294,7 @@ function composerSignaturePattern() {
 function composerContractMatches(source) {
   return [...source.matchAll(composerSignaturePattern())].flatMap(match=>{
     const props=match[5].split(",").map(item=>item.split(":"));
-    const allowed=new Set(["serviceTierDefaults","allowAeonDraftModelSelection","conversationId","hasThreadResumeFailed","hideLabel","home","isCodexHome","surfacePlacement","permissionsCwdOverride","permissionsHostId"]);
+    const allowed=new Set(["serviceTierDefaults","allowAeonDraftModelSelection","conversationId","hasThreadResumeFailed","hideLabel","fitLabel","leadingAccessory","home","isCodexHome","surfacePlacement","permissionsCwdOverride","permissionsHostId"]);
     if (props.some(parts=>parts.length!==2 || !allowed.has(parts[0]) || !new RegExp(`^${IDENT}$`).test(parts[1])) || new Set(props.map(p=>p[0])).size!==props.length) return [];
     const values=Object.fromEntries(props);
     if (!(values.serviceTierDefaults||values.allowAeonDraftModelSelection) || !["conversationId","hideLabel","permissionsCwdOverride","permissionsHostId"].every(key=>values[key])) return [];
@@ -335,7 +335,7 @@ function applyHydexComposerControlPatch(source) {
   const jsxAlias=aliases.length===1?aliases[0]:null;
   const selection=region.match(new RegExp(`let (${IDENT})=(?:\\(0,${IDENT}\\.${IDENT}\\)|${IDENT})\\(${IDENT}\\),\\{modelSettings:(${IDENT}),selectComposerModelAndReasoningEffort:${IDENT},setDefaultModelAndReasoningEffort:${IDENT}(?:,setModelAndReasoningEffort:${IDENT})?\\}=\\1`));
   const tail=region.match(new RegExp(`,(${IDENT})\\}$`));
-  if (!reactAlias || !jsxAlias || !selection || !tail || !new RegExp(`${tail?.[1]}=\\(0,${jsxAlias}\\.(?:jsx|jsxs)\\)\\(`).test(region)) {warn("Could not resolve local model picker symbols","Hydex offload composer control patch");return originalSource;}
+  if (!reactAlias || !jsxAlias || !selection || !tail || !new RegExp(`${tail?.[1]}=(?:[^,;{}?]{1,80}\\?)?\\(0,${jsxAlias}\\.(?:jsx|jsxs)\\)\\(`).test(region)) {warn("Could not resolve local model picker symbols","Hydex offload composer control patch");return originalSource;}
   const conversationVar=signature.props.conversationId,hostVar=signature.props.permissionsHostId,modelSelectionVar=selection[1],modelSettingsVar=selection[2],resultVar=tail[1],originalTail=tail[0];
   const helper =
     `/*${CONTROL_MARKER}*/` +
@@ -404,6 +404,21 @@ function applyHydexComposerControlPatch(source) {
 }
 
 
+function currentCreditGateOwner(source, owner, parent) {
+  const cloud = parent?.region.match(new RegExp(`isCloudTask:(${IDENT}),recoveryNotices:`))?.[1];
+  if (!cloud) return null;
+  const factories = [...source.matchAll(new RegExp(String.raw`(?:^|[,\{])${IDENT}\(${IDENT},(?<exports>${IDENT}),(?<require>${IDENT})\)\{\k<require>\.d\(\k<exports>,\{ComposerContent:\(\)=>${IDENT}\}\);`, "g"))];
+  if (factories.length !== 1 || factories[0].index >= parent.start) return null;
+  const start = factories[0].index;
+  const open = source.indexOf("{", start + 1);
+  const end = findMatchingBrace(source, open) + 1;
+  if (end <= owner.end) return null;
+  const factory = source.slice(start, end);
+  const react = uniqueAlias(factory, "useRef");
+  if (!react || !factory.includes('isCloudTask:"cloud"===')) return null;
+  return { react, reactOwnerEnd: end, cloud, cloudOwnerEnd: parent.end };
+}
+
 function fullLocalCreditGateMatches(source) {
   const pattern=new RegExp(`(${IDENT})=\\{imageGenerationLimit:${IDENT},isUsageBannerEnabled:${IDENT},onDismissImageGenerationLimit:${IDENT},rateLimit:${IDENT},rateLimitWarningThreshold:${IDENT},sendBlocked:${IDENT}\\}`,"g");
   return [...source.matchAll(pattern)].flatMap(match=>{
@@ -413,12 +428,16 @@ function fullLocalCreditGateMatches(source) {
     if (scopes.length === 1 && host && react) {
       return [{...owner,result:match[1],tail:`,${match[1]}}`,scope:scopes[0],host:host[1]||host[2],react}];
     }
-    const normalized = [...owner.region.matchAll(new RegExp(String.raw`\{hostId:(?<hostInput>${IDENT}),selectedModel:(?<model>${IDENT})\}=${IDENT},(?<host>${IDENT})=void 0===\k<hostInput>\?"local":\k<hostInput>,(?<scope>${IDENT})=\(0,${IDENT}\.gh\)\(${IDENT}\.PR\)`,"g"))];
+    const normalized = [...owner.region.matchAll(new RegExp(String.raw`\{hostId:(?<hostInput>${IDENT}),selectedModel:(?<model>${IDENT})\}=${IDENT},(?<host>${IDENT})=void 0===\k<hostInput>\?"local":\k<hostInput>,(?<scope>${IDENT})=\(0,${IDENT}\.gh\)\(${IDENT}\.(?<scopeField>PR|u)\)`,"g"))];
     if (normalized.length !== 1 || !owner.region.includes('"local"===' + normalized[0].groups.host + '&&')) return [];
     const parent = enclosingFunction(source, owner.start - 1, 240_000);
+    const {scope, host: normalizedHost, scopeField} = normalized[0].groups;
+    if (scopeField === "u") {
+      const current = currentCreditGateOwner(source, owner, parent);
+      return current ? [{...owner, ...current, result:match[1],tail:`,${match[1]}}`,host:normalizedHost}] : [];
+    }
     const currentReact = parent && uniqueAlias(parent.region, "useRef");
     if (!currentReact) return [];
-    const {scope, host: normalizedHost} = normalized[0].groups;
     return [{...owner,result:match[1],tail:`,${match[1]}}`,scope,host:normalizedHost,
       react:currentReact,reactOwnerEnd:parent.end}];
   });
@@ -535,8 +554,16 @@ function applyHydexFullLocalCreditGatePatch(source) {
       `;function codexLinuxHydexComposerReact(){return ${react}}` + source.slice(closingBrace);
     react = "codexLinuxHydexComposerReact()";
   }
+  if (match.cloudOwnerEnd != null) {
+    // The inline hook declares its own user ID under the same minified name.
+    const offset = match.cloudOwnerEnd - 1 - match.end;
+    suffix = suffix.slice(0, offset) +
+      `;function codexLinuxHydexComposerCloudTask(){return ${match.cloud}}` + suffix.slice(offset);
+  }
   const hook = `let hydexFullLocal=(0,${react}.useSyncExternalStore)(codexLinuxHydexFullLocalSubscribe,codexLinuxHydexFullLocalRead,()=>!1);`;
-  const result = `,hydexFullLocal&&(${match.scope}.value.kind===\`local\`||${match.scope}.value.kind===\`new\`&&${match.scope}.value.cloudThreadPrototype!==!0)&&${match.host}===\`local\`?` +
+  const localScope = match.cloud ? "codexLinuxHydexComposerCloudTask()===!1" :
+    `(${match.scope}.value.kind===\`local\`||${match.scope}.value.kind===\`new\`&&${match.scope}.value.cloudThreadPrototype!==!0)`;
+  const result = `,hydexFullLocal&&${localScope}&&${match.host}===\`local\`?` +
     `{...${match.result},sendBlocked:!1,isUsageBannerEnabled:${match.result}.imageGenerationLimit!=null,rateLimitWarningThreshold:null}:${match.result}}`;
   const region = match.opening + helper + hook + match.region.slice(match.opening.length, -match.tail.length) + result;
   return source.slice(0, match.start) + region + suffix;
