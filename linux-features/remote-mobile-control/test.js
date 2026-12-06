@@ -4083,10 +4083,16 @@ test(
       const source = fs.readFileSync(path.join(assetsDir, name), "utf8");
       assert.equal(source.split('CODEX_MOBILE_SETUP_COMPLETED:"codex-mobile-has-connected-device"').length - 1, 1, name);
     }
-    // The settings page keeps its own outbound gate besides the tab list.
-    for (const marker of ["codexLinuxRemoteControlOutboundTabGate", "codexLinuxRemoteControlOutboundSettingsGate"]) {
-      assert.equal([...patchedAssets.values()].filter((source) => source.includes(marker)).length, 1, marker);
-    }
+    // Settings search embeds the tab list separately from the page's route gate.
+    const tabMarker = "codexLinuxRemoteControlOutboundTabGate";
+    const pageMarker = "codexLinuxRemoteControlOutboundSettingsGate";
+    const tabs = [...patchedAssets.values()].filter((source) => source.includes(tabMarker));
+    assert.equal(tabs.length, 2);
+    assert.ok(tabs.every((source) => source.split(tabMarker).length === 2));
+    const pages = tabs.filter((source) => source.includes('"settings.remoteConnections.refresh"'));
+    assert.equal(pages.length, 1);
+    assert.equal(pages[0].split(pageMarker).length, 2);
+    assert.ok(tabs.filter((source) => source.includes(pageMarker)).length === 1);
     for (const [name, patched] of patchedAssets) {
       execFileSyncForModuleCheck(patched, name);
     }
