@@ -1023,7 +1023,10 @@ test("extracted-app patch preflights all anchors before writing and feature defa
   fs.writeFileSync(path.join(assets, "opaque-chunk.js"), CHUNK.replace("/gizmos/snorlax/sidebar", "/changed"));
   assert.throws(() => patch.patchExtracted(directory));
   assert.equal(fs.readFileSync(path.join(build, "opaque-main.js"), "utf8"), MAIN);
-  fs.writeFileSync(path.join(assets, "opaque-chunk.js"), CHUNK);
+  const projectRoute = 'Request.safePost("/projects",{})';
+  fs.writeFileSync(path.join(assets, "opaque-chunk.js"), CHUNK.replace(projectRoute, ""));
+  assert.throws(() => patch.patchExtracted(directory), /missing native project|expected one native project/);
+  fs.writeFileSync(path.join(assets, "projects.js"), projectRoute);
   assert.equal(patch.patchExtracted(directory).changed, true); assert.equal(patch.patchExtracted(directory).changed, false);
   const manifest = require("./feature.json"); assert.equal(manifest.defaultEnabled, false);
   assert.equal(patch.settingsOf().mutationsEnabled, false); assert.equal(patch.settingsOf().sharedProjectMovesEnabled, false);
