@@ -4066,7 +4066,10 @@ test(
       assert.equal(source.split('CODEX_MOBILE_SETUP_COMPLETED:"codex-mobile-has-connected-device"').length - 1, 1, name);
     }
     // The shared tab selector is emitted into two signed chunks.
-    assert.equal([...patchedAssets.values()].filter((source) => source.includes("codexLinuxRemoteControlOutboundTabGate")).length, 2);
+    const tabMarker = "codexLinuxRemoteControlOutboundTabGate";
+    const tabs = [...patchedAssets.values()].filter((source) => source.includes(tabMarker));
+    assert.equal(tabs.length, 2);
+    assert.ok(tabs.every((source) => source.split(tabMarker).length === 2));
     for (const [name, patched] of patchedAssets) {
       execFileSyncForModuleCheck(patched, name);
     }
