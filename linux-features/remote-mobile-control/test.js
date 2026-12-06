@@ -416,13 +416,13 @@ function loadRevokeSettings(patched, data) {
 // The outbound tab gate of the remote connections settings tab list: the
 // hide gate id is imported from the module that also supplies the slingshot gate.
 function syntheticOutboundTabGateBundle() {
-  return 'function Uo(e){let t=(0,a.tR)(e(l.V,{enabled:!1}).data?.platform),n=e(d.h9),s=null!=n&&(0,h.Zi)({remoteControlConnectionsState:n,slingshotEnabled:e(c.P,m.i2)}),o=[];if(o.push(x("ssh",t)),(e(d.K)?.length??0)>0&&o.push(x("wsl",t)),s&&!e(c.P,m.K0)&&o.push(x("access-other-devices",t)),s&&1){o.push(x("control-this-mac",t))}return o}';
+  return 'const tabLabel={id:"settings.remoteConnections.tabs.accessOtherDevices"};function Uo(e){let t=(0,a.tR)(e(l.V,{enabled:!1}).data?.platform),n=e(d.h9),s=null!=n&&(0,h.Zi)({remoteControlConnectionsState:n,slingshotEnabled:e(c.P,m.i2)}),o=[];if(o.push(x("ssh",t)),(e(d.K)?.length??0)>0&&o.push(x("wsl",t)),s&&!e(c.P,m.K0)&&o.push(x("access-other-devices",t)),s&&1){o.push(x("control-this-mac",t))}return o}';
 }
 
 // The Connections settings page keeps its own negated outbound hide gate. Its
 // tab list and both "Control other devices" panels read that local gate.
 function syntheticOutboundSettingsGateBundle() {
-  return 'function Ws(tT,nX,ss,ed){let nk=0,n$=!tT,nW=null==nX,n0=n$&&(nX||!1),n1=nX&&!0,t_=[],tt;if(t_[203]!==n0||t_[204]!==n1){let e=[];n1&&e.push("control-this-mac"),n0&&e.push("access-other-devices"),e.push("ssh"),tt=e}let tm=n$&&"access-other-devices"===ss&&ed?"devices":null,tg=n$&&"access-other-devices"===ss&&!ed?"authorize":null;return[tt,tm,tg]}';
+  return 'function Ws(tT,nX,ss,ed){let nk={id:"settings.remoteConnections.refresh"},n$=!tT,nW=null==nX,n0=n$&&(nX||!1),n1=nX&&!0,t_=[],tt;if(t_[203]!==n0||t_[204]!==n1){let e=[];n1&&e.push("control-this-mac"),n0&&e.push("access-other-devices"),e.push("ssh"),tt=e}let tm=n$&&"access-other-devices"===ss&&ed?"devices":null,tg=n$&&"access-other-devices"===ss&&!ed?"authorize":null;return[tt,tm,tg]}';
 }
 
 function syntheticCurrentAppServerManagerSignalsBundle() {
@@ -1062,6 +1062,7 @@ const RSPACK_REMOTE_MOBILE_ASSETS = {
   managerSignals: "async/24193.1a2b3c4d5e.js",
   visibility: "async/435221.eac941d988.js",
   visibilityCopy: "async/446738.83dee6513b.js",
+  settingsSearch: "async/333098.5398ee91d2.js",
   settings: "async/14625.95f35fcee5.js",
   mobileSetup: "async/996150.d04d0c8dc8.js",
   bridge: "async/855047.05049c3449.js",
@@ -1095,6 +1096,7 @@ function writeRspackRemoteMobileApp(tempApp, overrides = {}) {
       syntheticCurrentReasoningSummaryTurnStartBundle() + syntheticCurrentConversationHydrationBundle(),
     visibility: syntheticCurrentUsePluginVisibilityBundle(),
     visibilityCopy: syntheticCurrentUsePluginVisibilityBundle().replace("slingshotEnabled:t}){return t&&", "slingshotEnabled:n}){return n&&"),
+    settingsSearch: syntheticOutboundTabGateBundle(),
     settings: syntheticCurrentRevokeSetupResetBundle() + syntheticRemoteConnectionsSettingsCopyBundle() +
       syntheticOutboundTabGateBundle() + syntheticOutboundSettingsGateBundle() + syntheticCurrentSettingsRefreshBundle(),
     mobileSetup: syntheticMobileSetupDialogCopyBundle() + syntheticMobileSetupDialogComputerUseBundle(),
@@ -1806,16 +1808,14 @@ test("Linux remote mobile extracted-app patch rejects missing, drifted and ambig
       syntheticCurrentLocalAppServerLaunchBundle().replace('"--analytics-default-enabled"', '"--changed"'),
       syntheticCurrentLocalAppServerLaunchBundle() + syntheticCurrentLocalAppServerLaunchBundle(),
     ]) {
-      if (source != null) fs.writeFileSync(hostFile, source);
-      const { value: result } = captureWarns(() => descriptor.apply(tempApp));
-      assert.deepEqual(result, {
-        matched: 0,
-        changed: 0,
-        reason: source == null
-          ? "missing app-server utility-host bundle"
-          : "incomplete app-server utility-host remote-control patch",
-      });
-      if (source != null) assert.equal(fs.readFileSync(hostFile, "utf8"), source);
+      if (source == null) {
+        const { value: result } = captureWarns(() => descriptor.apply(tempApp));
+        assert.deepEqual(result, { matched: 0, changed: 0, reason: "missing app-server utility-host bundle" });
+      } else {
+        fs.writeFileSync(hostFile, source);
+        assert.throws(() => captureWarns(() => descriptor.apply(tempApp)), { code: "PATCH_INTEGRITY_FAILURE" });
+        assert.equal(fs.readFileSync(hostFile, "utf8"), source);
+      }
       assert.equal(
         fs.readFileSync(path.join(buildDir, "early-bootstrap-824-3c24dda6dba622ec.js"), "utf8"),
         syntheticCurrentLocalAppServerLaunchChunk(),
@@ -2811,6 +2811,13 @@ test("remote mobile feature patch report records feature metadata", () => {
       assert.equal(settingsPatch.featureId, "remote-mobile-control");
       assert.equal(settingsPatch.status, "applied");
       assert.equal(settingsPatch.warnings, undefined);
+
+      const assets = path.join(tempApp, "webview", "assets");
+      const search = fs.readFileSync(path.join(assets, RSPACK_REMOTE_MOBILE_ASSETS.settingsSearch), "utf8");
+      const settings = fs.readFileSync(path.join(assets, RSPACK_REMOTE_MOBILE_ASSETS.settings), "utf8");
+      assert.match(search, /codexLinuxRemoteControlOutboundTabGate/);
+      assert.match(settings, /codexLinuxRemoteControlOutboundTabGate/);
+      assert.match(settings, /codexLinuxRemoteControlOutboundSettingsGate/);
 
       const enablementBridgePatch = report.patches.find(
         (patch) =>
@@ -3860,7 +3867,10 @@ test("remote mobile control feature participates in ASAR patching and reports", 
         const driftedHost = 'console.log("drifted utility host");';
         fs.writeFileSync(path.join(buildDir, RSPACK_REMOTE_MOBILE_MAIN.appServer), driftedHost);
         const driftReport = createPatchReport();
-        captureWarns(() => patchExtractedApp(tempApp, { ...patchOptions, report: driftReport }));
+        assert.throws(
+          () => captureWarns(() => patchExtractedApp(tempApp, { ...patchOptions, report: driftReport })),
+          { code: "PATCH_INTEGRITY_FAILURE" },
+        );
         assert.ok(enabledFeatureFailuresFromReport(driftReport).some((patch) =>
           patch.name === "feature:remote-mobile-control:linux-remote-mobile-app-server-remote-control",
         ));

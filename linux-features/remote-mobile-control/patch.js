@@ -803,7 +803,9 @@ function applyLinuxRemoteControlCopyPatch(source) {
 function applyLinuxRemoteControlSettingsUxPatch(source) {
   let patched = replaceLinuxRemoteControlCopy(source).patched;
   patched = applyLinuxRemoteControlOutboundTabGatePatch(patched);
-  patched = applyLinuxRemoteControlOutboundSettingsGatePatch(patched);
+  if (source.includes('"settings.remoteConnections.refresh"')) {
+    patched = applyLinuxRemoteControlOutboundSettingsGatePatch(patched);
+  }
 
   return patched;
 }
@@ -1552,7 +1554,7 @@ module.exports = [
   {
     id: "linux-remote-control-settings-ux",
     phase: "webview-asset",
-    assetNeedles: ['"access-other-devices"', '"settings.remoteConnections.refresh"'],
+    assetNeedles: ['"settings.remoteConnections.tabs.accessOtherDevices"'],
     order: 20_135,
     ciPolicy: "optional",
     missingDescription: "remote connections settings bundle",
