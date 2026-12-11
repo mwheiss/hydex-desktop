@@ -977,6 +977,35 @@ test("parenthesized rspack factories retain request and identity owners", () => 
   assert.equal(patch.patchRenderer(patched), patched);
   assert.throws(() => patch.patchRenderer(wrapped.replace(AUTH.replace("cE1j(", "cE1j:(function(") + ")", AUTH.replace("cE1j(", "cE1j:(function("))), /invalid rspack module terminator/);
 });
+test("a split Request facade follows the native conversation import and retains identity checks", t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "hydex-conversation-split-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const build = path.join(directory, ".vite", "build"), assets = path.join(directory, "webview", "assets");
+  fs.mkdirSync(build, { recursive: true });
+  fs.mkdirSync(assets, { recursive: true });
+  const main = path.join(build, "main.js"), renderer = path.join(assets, "renderer.js"), request = path.join(assets, "request.js");
+  fs.writeFileSync(main, MAIN);
+  fs.writeFileSync(path.join(build, "preload.js"), PRELOAD);
+  const display = 'Display:(function(e,t,n){var r=n("Client");n.d(t,{},{fetchFullConversationForDisplay:function(id,{query:q,...o}={}){return r.Request.safeGet("/conversation/{conversation_id}",{...o,parameters:{path:{conversation_id:id},query:{...q,include_model_switcher_metadata:!1}}})}})})';
+  const native = CHUNK.replace(REQUEST, display);
+  const producer = 'export const __webpack_modules__={Client:(function(e,t,n){var r=n("Http");n.d(t,{Request:()=>r.service},{})}),Http(e,t,n){n.d(t,{service:()=>request});const request={async safeGet(route,{expectedIdentity,assertRequestCurrent}){assertRequestCurrent();return {route,expectedIdentity}}}}};';
+  fs.writeFileSync(renderer, native);
+  for (const invalid of [
+    producer.replace("Client:(", "Unrelated:("),
+    producer.replace("r.service", "r.other"),
+    producer.replaceAll("assertRequestCurrent", "other"),
+  ]) {
+    fs.writeFileSync(request, invalid);
+    assert.throws(() => patch.patchExtracted(directory), /native Request/);
+    assert.equal(fs.readFileSync(main, "utf8"), MAIN);
+    assert.equal(fs.readFileSync(renderer, "utf8"), native);
+  }
+  fs.writeFileSync(request, producer);
+  assert.equal(patch.patchExtracted(directory).changed, true);
+  assert.equal(patch.patchExtracted(directory).changed, false);
+  assert.match(fs.readFileSync(renderer, "utf8"), /hydexConversationApiNativeRequestV1=\(\)=>n\("Client"\)\.Request/);
+  assert.equal(fs.readFileSync(request, "utf8"), producer);
+});
 test("request-loader collisions and partially patched factories fail closed", () => {
   const patched = patch.patchRenderer(CHUNK);
   const capture = 'const hydexConversationApiNativeRequestV1=()=>n("Ghh3").Request;';

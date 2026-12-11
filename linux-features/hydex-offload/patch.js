@@ -41,13 +41,18 @@ function localScopeNames(source) {
 }
 
 function nextTurnUpdaterMatches(source) {
-  const hook = new RegExp(`\\{modelSettings:(${IDENT}),setDefaultModelAndReasoningEffort:(${IDENT}),setModelAndReasoningEffort:(${IDENT}),setModelAndReasoningEffortForNextTurn:(${IDENT})\\}=`, "g");
+  const hook = new RegExp(`\\{modelSettings:(${IDENT}),setDefaultModelAndReasoningEffort:(${IDENT}),setModelAndReasoningEffort:(${IDENT})` +
+    `(?:,setModelAndReasoningEffortForNextTurn:(${IDENT})\\}=|\\}=\\(0,${IDENT}\\.aU\\)\\((${IDENT})\\))`, "g");
   return [...source.matchAll(hook)].flatMap(match => {
     const owner = enclosingFunction(source, match.index);
     if (!owner) return [];
     const returned = new RegExp(`\\{modelSettings:${match[1]},setDefaultModelAndReasoningEffort:${match[2]},setModelAndReasoningEffort:${match[3]},selectComposerModelAndReasoningEffort:(${IDENT})\\}`, "g");
     const results = [...owner.region.matchAll(returned)];
-    return results.length === 1 ? [{start: owner.start + results[0].index, original: results[0][0], setter: match[4]}] : [];
+    if (results.length !== 1 || owner.start + results[0].index <= match.index) return [];
+    if (match[5] && !new RegExp(`\\{conversationId:${escapeRegExp(match[5])},cwdOverride:${IDENT},hostId:${IDENT}\\}=${IDENT}`).test(owner.region)) return [];
+    return [{start: owner.start + results[0].index, original: results[0][0],
+      setter: match[4] ?? "codexLinuxHydexNextTurnSetter",
+      captureAt: match[5] ? match.index + match[0].indexOf("}=") : null}];
   });
 }
 
@@ -60,7 +65,9 @@ function applyHydexNextTurnUpdaterPatch(source) {
   const matches = nextTurnUpdaterMatches(source);
   if (matches.length !== 1) { warn(`Expected one next-turn updater owner, found ${matches.length}`, "Hydex next-turn updater"); return source; }
   const m = matches[0], replacement = m.original.slice(0,-1) + `,/*${NEXT_TURN_MARKER}*/setModelAndReasoningEffortForNextTurn:${m.setter}}`;
-  return source.slice(0,m.start) + replacement + source.slice(m.start+m.original.length);
+  const beforeResult = m.captureAt == null ? source.slice(0, m.start) :
+    source.slice(0, m.captureAt) + `,setModelAndReasoningEffortForNextTurn:${m.setter}` + source.slice(m.captureAt, m.start);
+  return beforeResult + replacement + source.slice(m.start+m.original.length);
 }
 
 function patchMatchingAssets(extractedDir, candidate, patch, description) {
@@ -79,7 +86,8 @@ function patchMatchingAssets(extractedDir, candidate, patch, description) {
 }
 
 function applyHydexNextTurnUpdaterAssets(extractedDir) {
-  return patchMatchingAssets(extractedDir,source=>source.includes(NEXT_TURN_MARKER)||/\{modelSettings:[\w$]+,setDefaultModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffortForNextTurn:[\w$]+\}=/.test(source),source=>{
+  return patchMatchingAssets(extractedDir,source=>source.includes(NEXT_TURN_MARKER)||/\{modelSettings:[\w$]+,setDefaultModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffortForNextTurn:[\w$]+\}=/.test(source)||
+    source.includes("selectComposerModelAndReasoningEffort:") && /\{modelSettings:[\w$]+,setDefaultModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffort:[\w$]+\}=\(0,[\w$]+\.aU\)\([\w$]+\)/.test(source),source=>{
     if(!matchesHydexNextTurnUpdaterContract(source)) throw Error("Ambiguous next-turn updater owner");
     return applyHydexNextTurnUpdaterPatch(source);
   },"model selection next-turn updater");
@@ -155,7 +163,18 @@ function productModeSelectedLabelMatches(source) {
     index: match.index + match[0].lastIndexOf(match.groups.jsxCall),
     mode: match.groups.mode,
   }));
-  return [...legacy, ...current];
+  const tableSlots = [];
+  const rendered = new RegExp(String.raw`\(0,(?<jsx>${IDENT})\.jsx\)\((?<slot>${IDENT}),\{"aria-hidden":"true",className:${IDENT},"data-no-autosize":!0\}\)`, "g");
+  for (const glyph of source.matchAll(rendered)) {
+    const owner = enclosingFunction(source, glyph.index, 30000);
+    if (!owner || !owner.region.includes('"w-auto overflow-visible"')) continue;
+    const prefix = source.slice(owner.start, glyph.index);
+    const modeTable = new RegExp(String.raw`(?<codex>${IDENT})=\{label:(?<labels>${IDENT})\.codex,Wordmark:${IDENT},description:\k<labels>\.codexDescription\}.{0,280}?(?<table>${IDENT})=\{work:${IDENT},codex:\k<codex>\}.{0,160}?;let (?<modes>${IDENT})=\k<table>,\{label:${IDENT},Wordmark:${escapeRegExp(glyph.groups.slot)}\}=\k<modes>\[(?<mode>${IDENT})\]`, "g");
+    const tables = [...prefix.matchAll(modeTable)];
+    if (tables.length !== 1 || !prefix.includes(`mode:${tables[0].groups.mode},`)) continue;
+    tableSlots.push({original:glyph[0], jsxAlias:glyph.groups.jsx, index:glyph.index, mode:tables[0].groups.mode});
+  }
+  return [...legacy, ...current, ...tableSlots];
 }
 
 function productModeSelectedLabelContract(source) {
@@ -222,13 +241,15 @@ function warn(message, patchName) {
 }
 
 function requestBridgePattern() {
-  return new RegExp(`async sendRequest\\((${IDENT}),(${IDENT}),(${IDENT})(?:,(${IDENT}))?\\)\\{if\\((?:null==this\\.dispatchMessage|this\\.dispatchMessage==null)\\)throw Error\\((?:"AppServerRequestClient is missing a message dispatcher"|\x60AppServerRequestClient is missing a message dispatcher\x60)\\);`,"g");
+  return new RegExp(`async sendRequest\\((${IDENT}),(${IDENT}),(${IDENT})(?:,(${IDENT}))?\\)\\{if\\((?:null==this\\.dispatchMessage|this\\.dispatchMessage==null|null==this\\.transport)\\)throw Error\\((?:"AppServerRequestClient is missing a message dispatcher"|\x60AppServerRequestClient is missing a message dispatcher\x60)\\);(?:let (?<normalizedOptions>${IDENT})=\\3\\?\\?${IDENT};)?`,"g");
 }
 
 function requestBridgeMatches(source) {
   return [...source.matchAll(requestBridgePattern())].filter(match => {
+    if (match[0].includes("this.transport") && (!match[4] || !match.groups.normalizedOptions)) return false;
     if (match[4] == null) return true;
-    const [,method,params,options,dispatchContext] = match;
+    const [,method,params,rawOptions,dispatchContext] = match;
+    const options = match.groups.normalizedOptions ?? rawOptions;
     const tail = source.slice(match.index + match[0].length);
     return tail.startsWith('return"config/read"===' + method + '&&null==' +
       dispatchContext + '?this.sendConfigReadRequest(' + params + ',' + options + '):') ||
@@ -274,7 +295,7 @@ function applyHydexRequestBridgePatch(source) {
     `${paramsVar}=${methodVar}===\`thread/settings/update\`&&${paramsVar}?.threadSettings!=null?` +
     `{...${paramsVar},threadSettings:{...${paramsVar}.threadSettings,modelOffloadOverride:r}}:` +
     `{...${paramsVar},modelOffloadOverride:r}}}/*${REQUEST_MARKER}*/` +
-    `if(this.hostId===\`local\`&&${methodVar}===\`config/read\`${defaultDispatchContext}){let v=await this.sendConfigReadRequest(${paramsVar},${match[3]});` +
+    `if(this.hostId===\`local\`&&${methodVar}===\`config/read\`${defaultDispatchContext}){let v=await this.sendConfigReadRequest(${paramsVar},${match.groups.normalizedOptions ?? match[3]});` +
     `globalThis.codexLinuxHydexFullLocalConfigured=v?.config?.model_offload?.enabled===!0&&v?.config?.model_offload?.mode===\`full\`;` +
     `try{window.dispatchEvent(new Event(\`hydex-offload-change\`))}catch{}return v}` +
     `if(this.hostId===\`local\`&&(${methodVar}===\`thread/start\`||${methodVar}===\`thread/resume\`||${methodVar}===\`thread/fork\`)&&${paramsVar}!=null){` +
@@ -465,6 +486,27 @@ function quotaDisabledReasonContract(region, flag) {
   return joined.length === 1 && region.split(`submitDisabledReasons:${joined[0][1]}`).length === 2;
 }
 
+function joinedUsageHost(region, usage) {
+  const readers = [
+    {
+      quota: String.raw`\(0,(?<ns>${IDENT})\._U\)\(${IDENT}\.o,(?<host>${IDENT})\)`,
+      host: ({ns}) => String.raw`\(0,${escapeRegExp(ns)}\._U\)\(${IDENT}\.qX,${IDENT}\)`,
+    },
+    {
+      quota: String.raw`\(0,(?<ns>${IDENT})\.L7\)\(\(0,(?<family>${IDENT})\.WT\)\(${IDENT}\.o,(?<host>${IDENT})\)\)`,
+      host: ({ns, family}) => String.raw`\(0,${escapeRegExp(ns)}\.L7\)\(\(0,${escapeRegExp(family)}\.WT\)\(${IDENT}\.qX,${IDENT}\)\)`,
+    },
+  ];
+  const owners = readers.flatMap(reader =>
+    [...region.matchAll(new RegExp(String.raw`(?<![\w$])${escapeRegExp(usage)}=${reader.quota}`, "g"))]
+      .map(match => ({ bindings: match.groups, reader })),
+  );
+  if (owners.length !== 1) return null;
+  const [{bindings, reader}] = owners;
+  const host = new RegExp(String.raw`(?<![\w$])${escapeRegExp(bindings.host)}=${reader.host(bindings)}`, "g");
+  return [...region.matchAll(host)].length === 1 ? bindings.host : null;
+}
+
 function fullLocalJoinedSubmitMatches(source) {
   const joined = new RegExp(String.raw`let (?<result>${IDENT})=(?<list>${IDENT})\.join\(","\);`, "g");
   return [...source.matchAll(joined)].flatMap(match => {
@@ -477,15 +519,11 @@ function fullLocalJoinedSubmitMatches(source) {
     const scopes = localScopeNames(region);
     const react = uniqueAlias(region, "useRef");
     if (scopes.length !== 1 || !region.includes(scopes[0] + ".value.cloudThreadPrototype") || !react) return [];
-    const listPattern = new RegExp(String.raw`${escapeRegExp(list)}=\[(?:${IDENT},){1,32}(?<usage>${IDENT})\]\.filter\(Boolean\)`, "g");
+    const listPattern = new RegExp(String.raw`(?<![\w$])${escapeRegExp(list)}=\[(?:(?:${IDENT}|!1),){1,32}(?<usage>${IDENT})\]\.filter\(Boolean\)`, "g");
     const listOwners = [...region.matchAll(listPattern)];
     if (listOwners.length !== 1) return [];
-    const quotaPattern = new RegExp(String.raw`${escapeRegExp(listOwners[0].groups.usage)}=\(0,(?<ns>${IDENT})\._U\)\(${IDENT}\.o,(?<host>${IDENT})\)`,"g");
-    const quota = [...region.matchAll(quotaPattern)];
-    if (quota.length !== 1) return [];
-    const {ns, host} = quota[0].groups;
-    const hostPattern = new RegExp(String.raw`${escapeRegExp(host)}=\(0,${escapeRegExp(ns)}\._U\)\(${IDENT}\.qX,${IDENT}\)`,"g");
-    if ([...region.matchAll(hostPattern)].length !== 1) return [];
+    const host = joinedUsageHost(region, listOwners[0].groups.usage);
+    if (!host) return [];
     return [{...owner, joined: match[0], list, result, host, scope:scopes[0], react}];
   });
 }

@@ -146,10 +146,9 @@ The Gentoo implementation supports glibc hosts and defaults to
 `PACKAGE_WITH_UPDATER=0`. Only features explicitly audited with
 `gentoo.supported: true` are accepted. `ui-tweaks` and `remote-mobile-control`
 have audited package builds on amd64 OpenRC and remain disabled by default.
-Their cleanup and device-key store hooks use `flock`, so each declares
-`sys-apps/util-linux` in `gentoo.dependencies.RDEPEND`; a combined build includes
-that runtime dependency only once. No additional bootstrap, Portage build, or
-merge dependencies are introduced. `community-features-in-gui-settings` also
+The `ui-tweaks` cleanup hook declares `sys-apps/util-linux` for `flock`. Remote uses
+the device-key addon and TPM libraries from the standard package. No additional
+bootstrap, Portage build, or merge dependencies are introduced. `community-features-in-gui-settings` also
 supports the updater-free ebuild path without adding dependencies or package
 hooks: its catalog is embedded in ASAR and regenerated from the full source
 checkout on manual updates. No separate updater-builder snapshot is needed.

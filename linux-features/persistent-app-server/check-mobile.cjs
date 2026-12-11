@@ -71,9 +71,9 @@ try {
     assert.deepEqual(argv(proxy, [], "darwin"), ["-c", "features.code_mode_host=true", "app-server", "--analytics-default-enabled"]);
   });
   const extracted = path.join(tmp, "work/app-extracted");
-  const bundle = path.join(extracted, ".vite/build/early-bootstrap.js");
+  const bundle = path.join(extracted, ".vite/build/app-server-host.js");
   check("registered mobile descriptor applies without a shared-feature descriptor", () => {
-    write(bundle, plain);
+    write(bundle, plain + "function startup(launch,options){return[...launch.args,...options.startupCommand?.args??[]]}");
     const descriptor = mobilePatch.find(d => d.id === "linux-remote-mobile-app-server-remote-control");
     assert.equal(descriptor.phase, "extracted-app:post-webview");
     assert.deepEqual(descriptor.apply(extracted), { matched: 1, changed: 1 });
