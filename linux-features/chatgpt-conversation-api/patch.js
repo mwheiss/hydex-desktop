@@ -89,12 +89,41 @@ function patchChangeHooks(source) {
   if (hadChanges && next !== source) throw Error("Conversation API change hooks are partially patched.");
   return next;
 }
-function patchRenderer(source, settings = {}, experimentalContracts = source) {
+function nativeRequestModuleId(modules, findSiblingModules) {
+  const profiles = modules.filter(m => m.source.includes("getChatGptRequestProfile:") && /Request:\(\)=>/.test(m.source));
+  if (profiles.length === 1) return profiles[0].id;
+  if (profiles.length > 1) throw Error("Conversation API drift: native request profile module is ambiguous.");
+
+  // The current renderer's native conversation display helper imports the
+  // request facade from another chunk in the same Rspack runtime.
+  const imports = modules.filter(m => m.require && m.source.includes("fetchFullConversationForDisplay:function")).flatMap(module => {
+    const loader = escapeRegExp(module.require);
+    const read = unique(module.source, new RegExp(String.raw`\b${loader}\.d\(${ID},\{\},\{fetchFullConversationForDisplay:function\(${ID},\{query:${ID},\.\.\.${ID}\}=\{\}\)\{return (?<client>${ID})\.Request\.safeGet\("/conversation/\{conversation_id\}",`, "g"), "native conversation display request");
+    const binding = unique(module.source, new RegExp(String.raw`\bvar ${escapeRegExp(read.groups.client)}=${loader}\("(?<id>[A-Za-z0-9_$]+)"\);`, "g"), "native conversation request import");
+    return [binding.groups.id];
+  });
+  if (imports.length !== 1) throw Error("Conversation API drift: expected one native conversation display module.");
+  const [id] = imports;
+  const owners = [...modules.filter(m => m.id === id), ...findSiblingModules(id)];
+  if (owners.length !== 1 || !owners[0].require) throw Error("Conversation API drift: native Request facade is missing or ambiguous.");
+  const owner = owners[0];
+  const loader = escapeRegExp(owner.require);
+  const exported = unique(owner.source, new RegExp(String.raw`\b${loader}\.d\(${ID},\{[^{};]{0,400}Request:\(\)=>(?<client>${ID})\.(?<key>${ID})(?=[,}])`, "g"), "native Request re-export");
+  const producer = unique(owner.source, new RegExp(String.raw`\bvar ${escapeRegExp(exported.groups.client)}=${loader}\("(?<id>[A-Za-z0-9_$]+)"\);`, "g"), "native Request producer import");
+  const implementations = [...modules.filter(m => m.id === producer.groups.id), ...findSiblingModules(producer.groups.id)];
+  const contract = new RegExp(String.raw`(?:[,{])${escapeRegExp(exported.groups.key)}:\(\)=>${ID}(?=[,}])`);
+  if (implementations.length !== 1 || !contract.test(implementations[0].source) ||
+      !["async safeGet(", "expectedIdentity", "assertRequestCurrent"].every(anchor => implementations[0].source.includes(anchor))) {
+    throw Error("Conversation API drift: native Request identity contract is missing or ambiguous.");
+  }
+  return id;
+}
+function patchRenderer(source, settings = {}, experimentalContracts = source, findSiblingModules = () => []) {
   const anchor = unique(source, identityAnchor, "authenticated ChatGPT account snapshot");
   const modules = chunkModules(source);
   const auth = modules.find(m => m.start <= anchor.index && m.end > anchor.index);
-  const requests = modules.filter(m => m.source.includes("getChatGptRequestProfile:") && /Request:\(\)=>/.test(m.source));
-  if (!auth || requests.length !== 1) throw Error("Conversation API drift: native request profile module is missing or ambiguous.");
+  if (!auth?.require) throw Error("Conversation API drift: expected an account module loader.");
+  const requestModule = nativeRequestModuleId(modules, findSiblingModules);
   const current = unique(auth.source, new RegExp(String.raw`let (?<snapshot>${ID})=(?<scope>${ID})\.get\((?<account>${ID}\.${ID})\);\([^;]{0,180}\k<snapshot>\.authenticatedAccountId!==`, "g"), "native authenticated identity read");
   if (current.groups.scope !== anchor.groups.scope) throw Error("Conversation API drift: account scopes disagree.");
   const ns = current.groups.account.split(".")[0];
@@ -150,7 +179,7 @@ function patchRenderer(source, settings = {}, experimentalContracts = source) {
       if (!source.includes(contract)) throw Error(`Conversation API drift: missing experimental native contract ${contract}.`);
     }
   }
-  const capture = `const ${loader}=()=>${auth.require}(${JSON.stringify(requests[0].id)}).Request;` +
+  const capture = `const ${loader}=()=>${auth.require}(${JSON.stringify(requestModule)}).Request;` +
     `const ${headers}=(scope,id)=>${auth.require}(${JSON.stringify(contexts[0].module)})[${JSON.stringify(contexts[0].key)}](scope,id);` + experiments;
   const bodyStart = auth.body + 1;
   const captured = source.startsWith(capture, bodyStart);
@@ -185,11 +214,17 @@ function patchExtracted(extractedDir, { feature } = {}) {
     : find(assets, s => s.includes('Request.safePost("/projects"'));
   if (projectRoutes.length !== 1) throw Error("Conversation API drift: expected one native project creation bundle.");
   const nativeContracts = [...projectRoutes, ...importers, ...accountHeaders].map(record => record.source).join("\n");
+  const findSiblingModules = id => {
+    const header = new RegExp(String.raw`[,{}](?:"${escapeRegExp(id)}"|${escapeRegExp(id)})(?:\(|:\(function\()`);
+    return find(assets, source => source.includes("export const __webpack_modules__={") && header.test(source))
+      .filter(record => record.file !== renderer[0].file)
+      .flatMap(record => chunkModules(record.source).filter(module => module.id === id));
+  };
   // Precompute every result before writing anything: drift leaves all bytes intact.
   const edits = [
     [main[0], patchMain(main[0].source, feature?.settings)],
     [preload, patchPreload(preload.source)],
-    [renderer[0], patchRenderer(renderer[0].source, feature?.settings, nativeContracts)],
+    [renderer[0], patchRenderer(renderer[0].source, feature?.settings, nativeContracts, findSiblingModules)],
   ];
   const changed = edits.filter(([original, next]) => original.source !== next);
   for (const [original, next] of changed) fs.writeFileSync(original.file, next);
