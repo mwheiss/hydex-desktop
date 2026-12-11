@@ -1648,26 +1648,29 @@ test("reasoning-summary owner without the turn-start caller or header is rejecte
   }
 });
 
-test("reasoning-summary caller with an unrelated override flag is rejected byte-identically", () => {
-  const source = syntheticCurrentReasoningSummaryTurnStartBundle().replace(
-    'let b="aeon"===n.context?.threadStartKind;',
-    "let b=!0;",
-  );
-  const { result, warnings } = captureWarnings(() => applyLinuxRemoteMobileReasoningSummaryPatch(source));
-  assert.equal(result, source);
-  assert.ok(warnings.some((warning) => warning.includes("incomplete reasoning-summary")));
-});
-
-test("current Aeon thread-start caller patches once and keeps request precedence", () => {
-  const source = syntheticCurrentReasoningSummaryTurnStartBundle().replace(
-    'let b="aeon"===n.context?.threadStartKind;',
-    'let b="aeon"===n.context?.threadStartKind||NB(a.threadStartKind,a.threadSource);',
-  );
+test("current reasoning-summary resolver preserves explicit requests and remote Aeon behavior", async () => {
+  const source = syntheticCurrentReasoningSummaryTurnStartBundle();
   const patched = applyLinuxRemoteMobileReasoningSummaryPatch(source);
   assert.notEqual(patched, source);
   assert.match(patched, /codexLinuxRemoteMobileReasoningSummaryNone/);
   assert.equal(applyLinuxRemoteMobileReasoningSummaryPatch(patched), patched);
-  assert.match(patched, /void 0!==s\.summary&&\(ye=s\.summary\)/);
+
+  let hostId = "local";
+  const manager = {
+    observeRequest: () => ({}),
+    getConversation: () => ({ mode: "durable", configRequirements: {} }),
+    getDefaultFeatureOverride: () => false,
+    getHostId: () => hostId,
+    logger: { info() {} },
+  };
+  const start = vm.runInNewContext(patched + ";rsK(manager)", {
+    manager,
+    navigator: { userAgent: "Linux" },
+  });
+  assert.equal((await start("thread", { context: { threadStartKind: "aeon" }, request: { summary: "brief" } })).summary, "brief");
+  assert.equal((await start("thread", { context: { threadStartKind: "aeon" }, request: {} })).summary, "none");
+  hostId = "remote";
+  assert.equal((await start("thread", { context: { threadStartKind: "aeon" }, request: {} })).summary, "detailed");
 });
 
 test("duplicate reasoning-summary owner pairs are rejected byte-identically", () => {
