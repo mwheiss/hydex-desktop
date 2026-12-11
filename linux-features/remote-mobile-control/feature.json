@@ -4,10 +4,7 @@
   "description": "Opt-in Linux adaptation for experimental Remote host and outbound-control flows.",
   "defaultEnabled": true,
   "gentoo": {
-    "supported": true,
-    "dependencies": {
-      "RDEPEND": ["sys-apps/util-linux"]
-    }
+    "supported": true
   },
   "catalogSubfeatures": [
     {

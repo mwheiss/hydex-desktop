@@ -2,9 +2,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawn, spawnSync } = require("node:child_process");
-const crypto = require("node:crypto");
-const { EventEmitter, once } = require("node:events");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -27,7 +25,7 @@ const {
   patchMainBundleSource,
 } = require("../../scripts/patches/runner.js");
 const {
-  applyLinuxRemoteControlDeviceKeyPatch,
+  validateNativeDeviceKeyProvider,
   applyLinuxRemoteControlClientRevokeSetupResetPatch,
   applyLinuxRemoteControlClientRevocationRecoveryPatch,
   applyLinuxRemoteControlCopyPatch,
@@ -53,44 +51,6 @@ const remoteMobilePatchDescriptors = require("./patch.js");
 const { findWebviewAssetsContaining } = require("../../scripts/patches/lib/assets.js");
 
 const REPO_ROOT = path.resolve(__dirname, "../..");
-const VALID_DEVICE_KEY_NONCE = Buffer.alloc(32, 1).toString("base64url");
-const VALID_DEVICE_KEY_DIGEST = Buffer.alloc(32, 2).toString("base64url");
-
-function validEnrollmentPayload(overrides = {}) {
-  return {
-    type: "remoteControlClientEnrollment",
-    nonce: VALID_DEVICE_KEY_NONCE,
-    audience: "remote_control_client_enrollment",
-    challengeId: "challenge_1",
-    targetOrigin: "https://chatgpt.com",
-    targetPath: "/backend-api/codex/remote/control/client/enroll/finish",
-    accountUserId: "user_1",
-    challengeExpiresAt: "2026-09-27T12:00:00.000Z",
-    clientId: "client_1",
-    deviceIdentitySha256Base64url: VALID_DEVICE_KEY_DIGEST,
-    ignoredExtraField: "not-signed",
-    ...overrides,
-  };
-}
-
-function validConnectionPayload(overrides = {}) {
-  return {
-    type: "remoteControlClientConnection",
-    nonce: VALID_DEVICE_KEY_NONCE,
-    audience: "remote_control_client_websocket",
-    targetOrigin: "https://chatgpt.com",
-    targetPath: "/backend-api/codex/remote/control/connect",
-    accountUserId: "user_1",
-    clientId: "client_1",
-    scopes: ["remote_control_controller_websocket"],
-    sessionId: "session_1",
-    tokenExpiresAt: "2026-09-27T12:00:00.000Z",
-    tokenSha256Base64url: VALID_DEVICE_KEY_DIGEST,
-    ignoredExtraField: "not-signed",
-    ...overrides,
-  };
-}
-
 function syntheticReasoningSummaryTurnStartBundle() {
   return "async function yY(e,t,n){let s=n,D=n.latestThreadSettings,ee=n.initialParams,me=!fm(e.getHostId());let Ee=e.getDefaultFeatureOverride(vJ)===!0,De=ee?.summary??`none`;D?.summary!==void 0&&(De=D.summary),Ee&&(De=`detailed`),s.summary!==void 0&&(De=s.summary);logger.info(`Reasoning summary turn-start config resolved`,{safe:{concurrentReasoningSummariesFeatureOverrideEnabled:Ee,summary:De}});return{featureOverride:Ee,summary:De}}";
 }
@@ -182,36 +142,6 @@ function syntheticMainBundle() {
   ].join("");
 }
 
-function syntheticCurrentMainBundle() {
-  return [
-    'let i=require("node:path"),o=require("node:fs"),s=require("node:crypto"),h=require("node:child_process"),b={createRequire:()=>()=>({})};',
-    syntheticDeviceKeyProvider({
-      digestValidator: "efo",
-      noncePattern: "efi",
-      nonceValidator: "efa",
-      pathAlias: "i",
-      provider: "efs",
-      requireVar: "efn",
-    }),
-    "function Owner(){this.remoteControlDeviceKeyClient=new efs(null),this.executionHostRegistry={}}",
-  ].join("");
-}
-
-function syntheticCryptoAliasCollisionMainBundle() {
-  return [
-    'let a=require("node:path"),o=require("node:fs"),c=require("node:crypto"),h=require("node:child_process"),b={createRequire:()=>()=>({})};',
-    syntheticDeviceKeyProvider({
-      digestValidator: "efo",
-      noncePattern: "efi",
-      nonceValidator: "efa",
-      pathAlias: "a",
-      provider: "efs",
-      requireVar: "efn",
-    }),
-    "function Owner(){this.remoteControlDeviceKeyClient=new efs(null),this.executionHostRegistry={}}",
-  ].join("");
-}
-
 function captureWarns(callback) {
   const warnings = [];
   const originalWarn = console.warn;
@@ -223,74 +153,6 @@ function captureWarns(callback) {
   }
 }
 
-function createPatchedDeviceKeyClient(configHome, moduleOverrides = {}, processEnv = {}) {
-  const patched = applyLinuxRemoteControlDeviceKeyPatch(syntheticMainBundle());
-  const context = {
-    Buffer,
-    clearTimeout,
-    Date,
-    Error,
-    JSON,
-    Promise,
-    console,
-    __filename: path.join(path.resolve(configHome), "early-bootstrap-916-2f6483d5bfd826f1.js"),
-    module: { exports: {} },
-    process: {
-      env: { XDG_CONFIG_HOME: configHome, ...processEnv },
-      getuid: typeof process.getuid === "function" ? process.getuid.bind(process) : undefined,
-      pid: process.pid,
-      platform: "linux",
-    },
-    require: (moduleName) => moduleOverrides[moduleName] ?? require(moduleName),
-    setTimeout,
-  };
-  vm.runInNewContext(`${patched};module.exports=new Owner().remoteControlDeviceKeyClient;`, context);
-  return context.module.exports;
-}
-
-function createSafeStorage({ backend = "gnome_libsecret", decryptError = null, encryptError = null } = {}) {
-  const calls = { decrypt: [], encrypt: [] };
-  return {
-    calls,
-    safeStorage: {
-      decryptString(ciphertext) {
-        calls.decrypt.push(Buffer.from(ciphertext));
-        if (decryptError != null) throw decryptError;
-        const encoded = Buffer.from(ciphertext).toString("utf8");
-        assert.match(encoded, /^encrypted:/u);
-        return encoded.slice("encrypted:".length);
-      },
-      encryptString(plaintext) {
-        calls.encrypt.push(plaintext);
-        if (encryptError != null) throw encryptError;
-        return Buffer.from(`encrypted:${plaintext}`, "utf8");
-      },
-      getSelectedStorageBackend: () => backend,
-      isEncryptionAvailable: () => true,
-    },
-  };
-}
-
-function findExecutableOnPath(name) {
-  for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!directory) continue;
-    const candidate = path.join(directory, name);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch {}
-  }
-  return null;
-}
-
-function remoteControlKeyStorePaths(configHome) {
-  const directory = path.join(configHome, "hydex-desktop", "remote-control-device-keys");
-  const store = path.join(directory, "remote-control-device-keys-v1.json");
-  return { directory, lock: `${store}.lock`, store };
-}
-
-// 26.1027 throws 403 responses with the bare server detail (em1), so only the
-// prefixed 403 key-material message is checked upstream.
 function syntheticRecoverableErrorPredicateBundle() {
   return 'async function Bd(e){let p;try{await e()}catch(t){if(!((p=t)instanceof Error&&("Remote control request failed (404): Remote-control client not found"===p.message||"Remote-control client has been revoked"===p.message||"Remote control request failed (401): Remote-control client enrollment is incomplete"===p.message||"Remote control request failed (403): Remote-control client key material missing"===p.message)))throw t;return"recovered"}return"ok"}';
 }
@@ -1119,7 +981,7 @@ test("remote mobile control feature exposes opt-in main-bundle and webview patch
   withTempFeatureRoot(["remote-mobile-control"], (root) => {
     const descriptors = loadLinuxFeaturePatchDescriptors({ featuresRoot: root });
     const expected = [
-      ["linux-remote-control-device-key", "main-bundle"],
+      ["linux-remote-control-device-key", "extracted-app:post-webview"],
       ["linux-remote-control-client-revocation-recovery", "main-bundle"],
       ["linux-remote-mobile-app-server-remote-control", "extracted-app:post-webview"],
       ["linux-remote-control-load-gate", "webview-asset"],
@@ -1397,150 +1259,28 @@ test("hydration cannot discover Remote SSH, outbound, suppressed, or already loa
   }
 });
 
-test("Linux remote-control feature patch updates the device-key provider", () => {
-  const source = syntheticMainBundle();
-  const patched = applyLinuxRemoteControlDeviceKeyPatch(source);
-
-  assert.notEqual(patched, source);
-  assert.match(patched, /function codexLinuxRemoteControlDeviceKeyAddon\(\)/);
-  assert.match(patched, /function codexLinuxRemoteControlDeviceKeyClient\(e\)\{let t=new e\(null\),n=codexLinuxRemoteControlDeviceKeyAddon\(\);return t\.getAddon=\(\)=>n,t\}class wVBase\{/);
-  assert.match(patched, /remoteControlDeviceKeyClient=process\.platform===`linux`\?codexLinuxRemoteControlDeviceKeyClient\(wV\):new wV\(\(0,tY\.b\)\(\{resourcesPath:null\}\)\),this\.executionHostRegistry/);
-  // Upstream keeps serializing and validating payloads before the addon signs.
-  assert.match(patched, /signBytes\(e,t\)\{return this\.getAddon\(\)\.signDeviceKey\(e,t\)\}/);
-  assert.match(patched, /return\{\.\.\.await this\.signBytes\(e,n\),signedPayloadBase64:n\.toString\("base64"\)\}/);
-  assert.equal(applyLinuxRemoteControlDeviceKeyPatch(patched), patched);
-  assert.doesNotThrow(() => new Function(patched));
-});
-
-test("Linux remote-control device-key patch handles current minified aliases", () => {
-  const source = syntheticCurrentMainBundle().replace(
-    "let efn=",
-    "class precedingCurrentClass{}let efn=",
-  );
-  const patched = applyLinuxRemoteControlDeviceKeyPatch(source);
-
-  assert.notEqual(patched, source);
-  assert.match(patched, /codexLinuxRemoteControlDeviceKeyClient\(efs\):new efs\(null\)/);
-  assert.doesNotThrow(() => new Function(patched));
-  const warnings = captureWarns(() => applyLinuxRemoteControlDeviceKeyPatch(patched));
-  assert.equal(warnings.value, patched);
-  assert.deepEqual(warnings.warnings, []);
-});
-
-test("Linux remote-control device-key patch rejects incomplete current state", () => {
-  for (const marker of ["codexLinuxRemoteControlDeviceKeyClient", "codexLinuxRemoteControlDeviceKeyAddon"]) {
-    const source = `function ${marker}(){}${syntheticCurrentMainBundle()}`;
-    const warnings = captureWarns(() => applyLinuxRemoteControlDeviceKeyPatch(source));
-
-    assert.equal(warnings.value, source);
-    assert.match(warnings.warnings.join("\n"), /incomplete Linux remote-control device-key patch/u);
+test("device keys always use the native provider and default protection policy", t => {
+  const app = fs.mkdtempSync(path.join(os.tmpdir(), "hydex-native-device-key-"));
+  t.after(() => fs.rmSync(app, { recursive: true, force: true }));
+  const { buildDir } = writeRspackRemoteMobileApp(app);
+  const file = path.join(buildDir, RSPACK_REMOTE_MOBILE_MAIN.deviceKey);
+  const source = fs.readFileSync(file, "utf8");
+  assert.deepEqual(validateNativeDeviceKeyProvider(app), { matched: true, changed: false });
+  assert.equal(fs.readFileSync(file, "utf8"), source);
+  for (const invalid of [
+    source.replace("hardware_only", "other"),
+    source.replace("remote-control-device-key.node", "other.node"),
+    source.replace("this.remoteControlDeviceKeyClient=new", "this.remoteControlDeviceKeyClient=other||new"),
+    source + ";const codexLinuxRemoteControlDeviceKeyAddon={};",
+  ]) {
+    assert.notEqual(invalid, source);
+    fs.writeFileSync(file, invalid);
+    assert.throws(() => validateNativeDeviceKeyProvider(app), { code: "PATCH_INTEGRITY_FAILURE" });
+    assert.equal(fs.readFileSync(file, "utf8"), invalid);
   }
-});
-
-test("Linux remote-control device-key patch rejects ambiguous and unrelated anchors byte-identically", () => {
-  const source = syntheticMainBundle();
-  const providerStart = source.indexOf("class wVBase{");
-  const providerEnd = source.indexOf("function NV(");
-  const providerAnchor = source.slice(providerStart, providerEnd);
-  const construction =
-    "this.remoteControlDeviceKeyClient=new wV((0,tY.b)({resourcesPath:null})),this.executionHostRegistry";
-  const patched = applyLinuxRemoteControlDeviceKeyPatch(source);
-  const injectedProviderStart = patched.indexOf("const codexLinuxRemoteControlPath=");
-  const injectedClientStart = patched.indexOf("function codexLinuxRemoteControlDeviceKeyClient");
-  const partialPatched = patched.slice(0, injectedProviderStart) + patched.slice(injectedClientStart);
-  const variants = {
-    "duplicate provider anchor": source.slice(0, providerEnd) + providerAnchor + source.slice(providerEnd),
-    "duplicate construction anchor": `${source}function Other(){${construction}={}}`,
-    "provider bypasses its addon": source.replace(
-      "deleteDeviceKey(e){return this.getAddon().deleteDeviceKey(e)}",
-      "deleteDeviceKey(e){return nativeDelete(e)}",
-    ),
-    "provider loads another native module": source.replace(
-      '"remote-control-device-key.node"',
-      '"other-device-key.node"',
-    ),
-    "provider returns another signed payload": source.replace(
-      'signedPayloadBase64:n.toString("base64")',
-      'signedPayloadBase64:t.toString("base64")',
-    ),
-    "provider without the canonical sign domain": source.replace(
-      '"codex-device-key-sign-payload/v1"',
-      '"other-sign-payload/v1"',
-    ),
-    "provider in expression position": source.replace("}class wVBase{", "},X=class wVBase{"),
-    "provider signs without the base addon route": source.replace(
-      "signBytes(e,t){return this.getAddon().signDeviceKey(e,t)}",
-      "signBytes(e,t){return nativeSign(e,t)}",
-    ),
-    "mixed current and patched construction": `${patched}function Other(){${construction}={}}`,
-    "partial patched state": partialPatched,
-  };
-
-  for (const [name, drifted] of Object.entries(variants)) {
-    assert.notEqual(drifted, source, name);
-    const result = captureWarns(() => applyLinuxRemoteControlDeviceKeyPatch(drifted));
-    assert.equal(result.value, drifted, name);
-    assert.equal(result.warnings.length, 1, name);
-  }
-});
-
-test("Linux remote-control device-key patch warns on unrelated main-process chunks", () => {
-  const result = captureWarns(() => applyLinuxRemoteControlDeviceKeyPatch('exports.ids=[87],exports.modules={1(e){"use strict"}};'));
-  assert.equal(result.warnings.length, 1);
-  assert.match(result.warnings[0], /Could not find remote-control device-key bundle needles/);
-});
-
-test("Linux remote-control device-key provider does not capture a function-local child-process alias", () => {
-  const source = `function injectedFeature(){let __codexChild=require(\`node:child_process\`);return __codexChild}${syntheticMainBundle()}`;
-  const patched = applyLinuxRemoteControlDeviceKeyPatch(source);
-
-  assert.match(patched, /codexLinuxRemoteControlChildProcess\.spawn\(/);
-  assert.doesNotMatch(patched, /__codexChild\.spawn\(/);
-});
-
-test("Linux remote-control device-key provider does not capture a function-local path alias", () => {
-  const source = `function injectedFeature(){let n=require("node:path");return n}${syntheticMainBundle()}`;
-  const patched = applyLinuxRemoteControlDeviceKeyPatch(source);
-
-  assert.match(patched, /codexLinuxRemoteControlPath\.isAbsolute\(/);
-  assert.doesNotMatch(patched, /n\.isAbsolute\(codexLinuxRemoteControlConfigRoot\)/);
-});
-
-test("Linux remote-control device-key provider avoids upstream minified alias collisions", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-collision-"));
-  try {
-    const patched = applyLinuxRemoteControlDeviceKeyPatch(syntheticCryptoAliasCollisionMainBundle());
-    assert.match(patched, /\(0,codexLinuxRemoteControlCrypto\.generateKeyPairSync\)\(`/);
-    assert.match(patched, /codexLinuxRemoteControlKeyRecord/);
-    assert.doesNotMatch(patched, /let c=\{algorithm:`ecdsa_p256_sha256`/);
-
-    const context = {
-      Buffer,
-      clearTimeout,
-      Date,
-      Error,
-      JSON,
-      Promise,
-      console,
-      __filename: path.join(configHome, "early-bootstrap-916-2f6483d5bfd826f1.js"),
-      module: { exports: {} },
-      process: {
-        env: { XDG_CONFIG_HOME: configHome },
-        pid: process.pid,
-        platform: "linux",
-      },
-      require,
-      setTimeout,
-    };
-
-    vm.runInNewContext(`${patched};module.exports=new Owner().remoteControlDeviceKeyClient;`, context);
-    const created = await context.module.exports.createDeviceKey("allow_os_protected_nonextractable");
-    assert.equal(created.algorithm, "ecdsa_p256_sha256");
-    assert.equal(created.protectionClass, "os_protected_nonextractable");
-    assert.match(created.keyId, /^[0-9a-f-]{36}$/u);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
+  fs.writeFileSync(file, source);
+  fs.writeFileSync(path.join(buildDir, "early-bootstrap-99-0123456789abcdef.js"), source);
+  assert.throws(() => validateNativeDeviceKeyProvider(app), { code: "PATCH_INTEGRITY_FAILURE" });
 });
 
 test("Linux remote-control client revocation triggers local cleanup and re-enrollment", async () => {
@@ -1813,14 +1553,12 @@ test("Linux remote mobile extracted-app patch rejects missing, drifted and ambig
       syntheticCurrentLocalAppServerLaunchBundle() + syntheticCurrentLocalAppServerLaunchBundle(),
     ]) {
       if (source != null) fs.writeFileSync(hostFile, source);
-      const { value: result } = captureWarns(() => descriptor.apply(tempApp));
-      assert.deepEqual(result, {
-        matched: 0,
-        changed: 0,
-        reason: source == null
-          ? "missing app-server utility-host bundle"
-          : "incomplete app-server utility-host remote-control patch",
-      });
+      if (source == null) {
+        const { value: result } = captureWarns(() => descriptor.apply(tempApp));
+        assert.deepEqual(result, { matched: 0, changed: 0, reason: "missing app-server utility-host bundle" });
+      } else {
+        assert.throws(() => descriptor.apply(tempApp), { code: "PATCH_INTEGRITY_FAILURE" });
+      }
       if (source != null) assert.equal(fs.readFileSync(hostFile, "utf8"), source);
       assert.equal(
         fs.readFileSync(path.join(buildDir, "early-bootstrap-824-3c24dda6dba622ec.js"), "utf8"),
@@ -3090,675 +2828,12 @@ test("upstream auto-connect service preserves an explicit settings choice", asyn
   }
 });
 
-test("patched Linux device-key provider signs upstream-canonical enrollment and connection payloads", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-store-"));
-  try {
-    const sharedConfigDirectory = path.join(configHome, "hydex-desktop");
-    fs.mkdirSync(sharedConfigDirectory, { mode: 0o755 });
-    const patched = applyLinuxRemoteControlDeviceKeyPatch(syntheticMainBundle());
-    const context = {
-      Buffer,
-      clearTimeout,
-      Date,
-      Error,
-      JSON,
-      Promise,
-      console,
-      __filename: path.join(configHome, "early-bootstrap-916-2f6483d5bfd826f1.js"),
-      module: { exports: {} },
-      process: {
-        env: { XDG_CONFIG_HOME: configHome },
-        pid: process.pid,
-        platform: "linux",
-      },
-      require,
-      setTimeout,
-    };
-
-    vm.runInNewContext(`${patched};module.exports=new Owner().remoteControlDeviceKeyClient;`, context);
-    const client = context.module.exports;
-    const created = await client.createDeviceKey("allow_os_protected_nonextractable");
-    assert.equal(created.algorithm, "ecdsa_p256_sha256");
-    assert.equal(created.protectionClass, "os_protected_nonextractable");
-    assert.match(created.publicKeySpkiDerBase64, /^[A-Za-z0-9+/]+=*$/);
-
-    const readBack = await client.getDeviceKeyPublic(created.keyId);
-    assert.deepEqual(readBack, created);
-
-    const signature = await client.signDeviceKey(created.keyId, validEnrollmentPayload());
-    assert.equal(signature.algorithm, "ecdsa_p256_sha256");
-    assert.match(signature.signatureDerBase64, /^[A-Za-z0-9+/]+=*$/);
-    assert.match(signature.signedPayloadBase64, /^[A-Za-z0-9+/]+=*$/);
-    const signedPayload = Buffer.from(signature.signedPayloadBase64, "base64");
-    assert.equal(signedPayload.toString("utf8"), JSON.stringify({
-      domain: "codex-device-key-sign-payload/v1",
-      payload: {
-        accountUserId: "user_1",
-        audience: "remote_control_client_enrollment",
-        challengeExpiresAt: "2026-09-27T12:00:00.000Z",
-        challengeId: "challenge_1",
-        clientId: "client_1",
-        deviceIdentitySha256Base64url: VALID_DEVICE_KEY_DIGEST,
-        nonce: VALID_DEVICE_KEY_NONCE,
-        targetOrigin: "https://chatgpt.com",
-        targetPath: "/backend-api/codex/remote/control/client/enroll/finish",
-        type: "remoteControlClientEnrollment",
-      },
-    }));
-    const publicKey = crypto.createPublicKey({
-      format: "der",
-      key: Buffer.from(created.publicKeySpkiDerBase64, "base64"),
-      type: "spki",
-    });
-    assert.equal(
-      crypto.verify(
-        "sha256",
-        signedPayload,
-        publicKey,
-        Buffer.from(signature.signatureDerBase64, "base64"),
-      ),
-      true,
-    );
-
-    const connectionSignature = await client.signDeviceKey(created.keyId, validConnectionPayload());
-    assert.equal(
-      Buffer.from(connectionSignature.signedPayloadBase64, "base64").toString("utf8"),
-      JSON.stringify({
-        domain: "codex-device-key-sign-payload/v1",
-        payload: {
-          accountUserId: "user_1",
-          audience: "remote_control_client_websocket",
-          clientId: "client_1",
-          nonce: VALID_DEVICE_KEY_NONCE,
-          scopes: ["remote_control_controller_websocket"],
-          sessionId: "session_1",
-          targetOrigin: "https://chatgpt.com",
-          targetPath: "/backend-api/codex/remote/control/connect",
-          tokenExpiresAt: "2026-09-27T12:00:00.000Z",
-          tokenSha256Base64url: VALID_DEVICE_KEY_DIGEST,
-          type: "remoteControlClientConnection",
-        },
-      }),
-    );
-
-    const storeDirectory = path.join(sharedConfigDirectory, "remote-control-device-keys");
-    const storePath = path.join(storeDirectory, "remote-control-device-keys-v1.json");
-    assert.equal(fs.statSync(sharedConfigDirectory).mode & 0o777, 0o755);
-    assert.equal(fs.statSync(storeDirectory).mode & 0o777, 0o700);
-    assert.equal(fs.statSync(storePath).mode & 0o777, 0o600);
-
-    await client.deleteDeviceKey(created.keyId);
-    await assert.rejects(() => client.getDeviceKeyPublic(created.keyId), /not found/);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key provider preserves upstream payload validation", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-validation-"));
-  try {
-    const client = createPatchedDeviceKeyClient(configHome);
-    const created = await client.createDeviceKey("allow_os_protected_nonextractable");
-
-    await assert.rejects(
-      () => client.signDeviceKey(created.keyId, validEnrollmentPayload({ nonce: "short" })),
-      /Invalid remote-control device-key nonce/u,
-    );
-    await assert.rejects(
-      () => client.signDeviceKey(created.keyId, validEnrollmentPayload({ audience: "wrong" })),
-      /Invalid remote-control device-key enrollment audience/u,
-    );
-    await assert.rejects(
-      () => client.signDeviceKey(created.keyId, validEnrollmentPayload({ deviceIdentitySha256Base64url: "short" })),
-      /Invalid remote-control device-key SHA-256 digest/u,
-    );
-    await assert.rejects(
-      () => client.signDeviceKey(created.keyId, validConnectionPayload({ scopes: ["wrong"] })),
-      /Invalid remote-control device-key connection scopes/u,
-    );
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key provider encrypts protected records and decrypts them for signing", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-safe-storage-"));
-  try {
-    const storage = createSafeStorage();
-    const client = createPatchedDeviceKeyClient(configHome, { electron: { safeStorage: storage.safeStorage } });
-    const created = await client.createDeviceKey("allow_os_protected_nonextractable");
-    const { store } = remoteControlKeyStorePaths(configHome);
-    const persistedText = fs.readFileSync(store, "utf8");
-    const record = JSON.parse(persistedText).keys[created.keyId];
-
-    assert.equal(record.storageBackend, "gnome_libsecret");
-    assert.equal(record.detectedBackend, "gnome_libsecret");
-    assert.equal(typeof record.privateKeyCiphertextBase64, "string");
-    assert.equal(record.privateKeyPkcs8Pem, undefined);
-    assert.doesNotMatch(persistedText, /-----BEGIN PRIVATE KEY-----/u);
-
-    const signature = await client.signDeviceKey(created.keyId, validEnrollmentPayload());
-    assert.equal(signature.algorithm, "ecdsa_p256_sha256");
-    assert.equal(storage.calls.encrypt.length, 1);
-    assert.equal(storage.calls.decrypt.length, 1);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key provider falls back for basic_text and unavailable safeStorage", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-safe-storage-fallback-"));
-  try {
-    const basicText = createSafeStorage({ backend: "basic_text" });
-    const basicTextClient = createPatchedDeviceKeyClient(path.join(root, "basic-text"), {
-      electron: { safeStorage: basicText.safeStorage },
-    });
-    const basicTextKey = await basicTextClient.createDeviceKey("allow_os_protected_nonextractable");
-    const basicTextRecord = JSON.parse(fs.readFileSync(remoteControlKeyStorePaths(path.join(root, "basic-text")).store, "utf8"))
-      .keys[basicTextKey.keyId];
-    assert.equal(basicTextRecord.storageBackend, "file_0600");
-    assert.equal(basicTextRecord.detectedBackend, "basic_text");
-    assert.equal(typeof basicTextRecord.privateKeyPkcs8Pem, "string");
-    assert.equal(basicText.calls.encrypt.length, 0);
-
-    const unavailableClient = createPatchedDeviceKeyClient(path.join(root, "unavailable"), { electron: {} });
-    const unavailableKey = await unavailableClient.createDeviceKey("allow_os_protected_nonextractable");
-    const unavailableRecord = JSON.parse(fs.readFileSync(remoteControlKeyStorePaths(path.join(root, "unavailable")).store, "utf8"))
-      .keys[unavailableKey.keyId];
-    assert.equal(unavailableRecord.storageBackend, "file_0600");
-    assert.equal(unavailableRecord.detectedBackend, "unavailable");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key migration retains the legacy PEM when encryption fails", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-safe-storage-migration-failure-"));
-  try {
-    const fallbackClient = createPatchedDeviceKeyClient(configHome);
-    const created = await fallbackClient.createDeviceKey("allow_os_protected_nonextractable");
-    const { store } = remoteControlKeyStorePaths(configHome);
-    const original = fs.readFileSync(store, "utf8");
-    const storage = createSafeStorage({ encryptError: new Error("keychain unavailable") });
-    const protectedClient = createPatchedDeviceKeyClient(configHome, { electron: { safeStorage: storage.safeStorage } });
-
-    assert.equal((await protectedClient.getDeviceKeyPublic(created.keyId)).keyId, created.keyId);
-    assert.equal(fs.readFileSync(store, "utf8"), original);
-    assert.equal(storage.calls.encrypt.length, 1);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key migration serializes with a concurrent key update through flock", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-safe-storage-lock-"));
-  try {
-    const fallbackClient = createPatchedDeviceKeyClient(configHome);
-    const existing = await fallbackClient.createDeviceKey("allow_os_protected_nonextractable");
-    const storage = createSafeStorage();
-    const lockChildren = [];
-    const waitingChildren = [];
-    let spawnCalls = 0;
-    const childProcess = require("node:child_process");
-    const protectedClient = createPatchedDeviceKeyClient(configHome, {
-      "node:child_process": {
-        ...childProcess,
-        spawn() {
-          spawnCalls += 1;
-          const child = new EventEmitter();
-          child.stderr = new EventEmitter();
-          child.stdout = new EventEmitter();
-          child.stdin = {
-            end: () => {
-              child.emit("close", 0);
-              const next = waitingChildren.shift();
-              if (next != null) setImmediate(() => next.stdout.emit("data", Buffer.from("ready\n")));
-            },
-          };
-          child.kill = () => child.emit("close", 1);
-          if (lockChildren.length > 0) waitingChildren.push(child);
-          lockChildren.push(child);
-          return child;
-        },
-      },
-      electron: { safeStorage: storage.safeStorage },
-    });
-
-    const migration = protectedClient.getDeviceKeyPublic(existing.keyId);
-    const concurrentCreate = protectedClient.createDeviceKey("allow_os_protected_nonextractable");
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(spawnCalls, 2, "migration and concurrent updates must each acquire the file lock");
-    lockChildren[0].stdout.emit("data", Buffer.from("ready\n"));
-    const [migrated, replacement] = await Promise.all([migration, concurrentCreate]);
-    const persisted = JSON.parse(fs.readFileSync(remoteControlKeyStorePaths(configHome).store, "utf8"));
-    assert.equal(migrated.keyId, existing.keyId);
-    assert.ok(persisted.keys[existing.keyId]);
-    assert.ok(persisted.keys[replacement.keyId]);
-    assert.equal(persisted.keys[existing.keyId].privateKeyPkcs8Pem, undefined);
-    assert.equal(typeof persisted.keys[existing.keyId].privateKeyCiphertextBase64, "string");
-    assert.equal(storage.calls.encrypt.length, 2);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key replacement remains committed when directory fsync fails after rename", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-post-rename-"));
-  try {
-    let failedDirectorySync = false;
-    const fsOverride = {
-      ...fs,
-      fsyncSync(fd) {
-        if (!failedDirectorySync && fs.fstatSync(fd).isDirectory()) {
-          failedDirectorySync = true;
-          throw new Error("simulated directory fsync failure");
-        }
-        return fs.fsyncSync(fd);
-      },
-    };
-    const client = createPatchedDeviceKeyClient(configHome, { "node:fs": fsOverride });
-    const created = await client.createDeviceKey("allow_os_protected_nonextractable");
-    const persisted = JSON.parse(fs.readFileSync(remoteControlKeyStorePaths(configHome).store, "utf8"));
-
-    assert.equal(failedDirectorySync, true);
-    assert.ok(persisted.keys[created.keyId]);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store serializes concurrent updates", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-concurrency-"));
-  try {
-    const client = createPatchedDeviceKeyClient(configHome);
-    const created = await Promise.all(
-      Array.from({ length: 8 }, () => client.createDeviceKey("allow_os_protected_nonextractable")),
-    );
-    const { directory, lock, store } = remoteControlKeyStorePaths(configHome);
-    const persisted = JSON.parse(fs.readFileSync(store, "utf8"));
-
-    assert.equal(persisted.version, 2);
-    assert.deepEqual(new Set(Object.keys(persisted.keys)), new Set(created.map((key) => key.keyId)));
-    assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
-    assert.equal(fs.statSync(store).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(lock).mode & 0o777, 0o600);
-
-    const replacementPromise = client.createDeviceKey("allow_os_protected_nonextractable");
-    const deletionPromise = client.deleteDeviceKey(created[0].keyId);
-    const [replacement] = await Promise.all([replacementPromise, deletionPromise]);
-    const updated = JSON.parse(fs.readFileSync(store, "utf8"));
-    assert.equal(updated.keys[created[0].keyId], undefined);
-    assert.ok(updated.keys[replacement.keyId]);
-    assert.equal(Object.keys(updated.keys).length, 8);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key operations wait for lock process stdio to close", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-close-"));
-  try {
-    const child = new EventEmitter();
-    child.stdin = { end() {} };
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.kill = () => true;
-
-    const client = createPatchedDeviceKeyClient(configHome, {
-      "node:child_process": {
-        spawn() {
-          return child;
-        },
-      },
-    });
-    let settled = false;
-    const creation = client.createDeviceKey("allow_os_protected_nonextractable").then((value) => {
-      settled = true;
-      return value;
-    });
-
-    child.stdout.emit("data", Buffer.from("ready\n"));
-    await new Promise((resolve) => setImmediate(resolve));
-    child.emit("exit", 0, null);
-    await new Promise((resolve) => setImmediate(resolve));
-
-    assert.equal(settled, false, "the lock operation must not resolve before child stdio closes");
-
-    child.emit("close", 0, null);
-    await creation;
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store contends on its validated lock file", { timeout: 10_000 }, async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-lock-"));
-  let holder;
-  let holderClosed;
-  try {
-    const client = createPatchedDeviceKeyClient(configHome);
-    await client.createDeviceKey("test");
-    const { lock } = remoteControlKeyStorePaths(configHome);
-    holder = spawn("flock", ["-x", lock, "sh", "-c", "printf 'ready\\n'; sleep 0.25"], {
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    holderClosed = once(holder, "close");
-    await new Promise((resolve, reject) => {
-      let output = "";
-      holder.once("error", reject);
-      holder.stdout.on("data", (chunk) => {
-        output += String(chunk);
-        if (output.includes("ready\n")) resolve();
-      });
-    });
-
-    const startedAt = Date.now();
-    await client.createDeviceKey("test");
-    const [holderExitCode] = await holderClosed;
-    assert.ok(Date.now() - startedAt >= 150, "key update must wait for the existing file lock");
-    assert.equal(holderExitCode, 0);
-  } finally {
-    if (holder && holder.exitCode == null && holder.signalCode == null) {
-      holder.kill("SIGKILL");
-    }
-    await holderClosed?.catch(() => {});
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key lock helper resolves flock and sh outside usr bin fallbacks", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-nix-lock-"));
-  const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-nix-bin-"));
-  try {
-    const realFlock = findExecutableOnPath("flock");
-    const realShell = findExecutableOnPath("sh");
-    assert.ok(realFlock, "flock must be available for the lock helper test");
-    assert.ok(realShell, "sh must be available for the lock helper test");
-
-    const fakeFlock = path.join(fakeBin, "flock");
-    const fakeShell = path.join(fakeBin, "sh");
-    fs.writeFileSync(fakeFlock, `#!${realShell}\nexec ${JSON.stringify(realFlock)} "$@"\n`, {
-      mode: 0o755,
-    });
-    fs.writeFileSync(fakeShell, `#!${realShell}\nexec ${JSON.stringify(realShell)} "$@"\n`, {
-      mode: 0o755,
-    });
-
-    const hiddenFallbacks = new Set(["/usr/bin/flock", "/bin/flock", "/usr/bin/sh", "/bin/sh"]);
-    const nativeFs = require("node:fs");
-    const fsOverride = {
-      ...nativeFs,
-      realpathSync(candidate, ...args) {
-        if (hiddenFallbacks.has(String(candidate))) {
-          const error = new Error("hidden fallback");
-          error.code = "ENOENT";
-          throw error;
-        }
-        return nativeFs.realpathSync(candidate, ...args);
-      },
-      statSync(candidate, ...args) {
-        if (hiddenFallbacks.has(String(candidate))) {
-          const error = new Error("hidden fallback");
-          error.code = "ENOENT";
-          throw error;
-        }
-        return nativeFs.statSync(candidate, ...args);
-      },
-      accessSync(candidate, ...args) {
-        if (hiddenFallbacks.has(String(candidate))) {
-          const error = new Error("hidden fallback");
-          error.code = "ENOENT";
-          throw error;
-        }
-        return nativeFs.accessSync(candidate, ...args);
-      },
-    };
-    const childProcess = require("node:child_process");
-    const spawnCalls = [];
-    const client = createPatchedDeviceKeyClient(
-      configHome,
-      {
-        "node:child_process": {
-          ...childProcess,
-          spawn(command, args, options) {
-            spawnCalls.push({ args, command });
-            return childProcess.spawn(command, args, options);
-          },
-        },
-        "node:fs": fsOverride,
-      },
-      { PATH: fakeBin },
-    );
-
-    await client.createDeviceKey("allow_os_protected_nonextractable");
-
-    assert.ok(spawnCalls.length >= 1);
-    assert.equal(spawnCalls[0].command, fakeFlock);
-    assert.equal(spawnCalls[0].args[4], fakeShell);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-    fs.rmSync(fakeBin, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store migrates the legacy schema on the next write", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-migration-"));
-  try {
-    const client = createPatchedDeviceKeyClient(configHome);
-    const first = await client.createDeviceKey("allow_os_protected_nonextractable");
-    const { store } = remoteControlKeyStorePaths(configHome);
-    const legacy = JSON.parse(fs.readFileSync(store, "utf8"));
-    delete legacy.version;
-    fs.writeFileSync(store, `${JSON.stringify(legacy)}\n`, { mode: 0o600 });
-    fs.chmodSync(store, 0o600);
-
-    const second = await client.createDeviceKey("allow_os_protected_nonextractable");
-    const migrated = JSON.parse(fs.readFileSync(store, "utf8"));
-    assert.equal(migrated.version, 2);
-    assert.ok(migrated.keys[first.keyId]);
-    assert.ok(migrated.keys[second.keyId]);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store moves the previous key file into its private directory", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-path-migration-"));
-  try {
-    const client = createPatchedDeviceKeyClient(configHome);
-    const created = await client.createDeviceKey("allow_os_protected_nonextractable");
-    const { directory, lock, store } = remoteControlKeyStorePaths(configHome);
-    const legacyStore = path.join(configHome, "hydex-desktop", "remote-control-device-keys-v1.json");
-    fs.rmSync(lock, { force: true });
-    fs.renameSync(store, legacyStore);
-    fs.rmdirSync(directory);
-
-    const migratedClient = createPatchedDeviceKeyClient(configHome);
-    assert.equal((await migratedClient.getDeviceKeyPublic(created.keyId)).keyId, created.keyId);
-    assert.equal(fs.existsSync(legacyStore), false);
-    assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
-    assert.equal(fs.statSync(store).mode & 0o777, 0o600);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store rejects corruption without replacing it", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-corrupt-"));
-  try {
-    const { directory, store } = remoteControlKeyStorePaths(configHome);
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(store, "{truncated", { mode: 0o600 });
-    const client = createPatchedDeviceKeyClient(configHome);
-
-    await assert.rejects(
-      () => client.createDeviceKey("allow_os_protected_nonextractable"),
-      /contains invalid JSON/,
-    );
-    assert.equal(fs.readFileSync(store, "utf8"), "{truncated");
-    assert.deepEqual(
-      fs.readdirSync(directory).filter((entry) => entry.includes(".tmp-")),
-      [],
-    );
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store does not remove a colliding temporary file", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-temp-"));
-  try {
-    const { directory, store } = remoteControlKeyStorePaths(configHome);
-    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const collisionPath = `${store}.tmp-collision`;
-    fs.writeFileSync(collisionPath, "keep", { mode: 0o600 });
-    const crypto = require("node:crypto");
-    const randomValues = ["key-id", "collision"];
-    const client = createPatchedDeviceKeyClient(configHome, {
-      "node:crypto": { ...crypto, randomUUID: () => randomValues.shift() ?? crypto.randomUUID() },
-    });
-
-    await assert.rejects(() => client.createDeviceKey("test"), /EEXIST|file already exists/);
-    assert.equal(fs.readFileSync(collisionPath, "utf8"), "keep");
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store rejects unsafe filesystem objects", { timeout: 2_000 }, async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-fs-"));
-  try {
-    const directorySymlinkHome = path.join(root, "directory-symlink");
-    const directoryTarget = path.join(root, "directory-target");
-    fs.mkdirSync(directorySymlinkHome, { mode: 0o700 });
-    fs.mkdirSync(directoryTarget, { mode: 0o700 });
-    fs.symlinkSync(directoryTarget, path.join(directorySymlinkHome, "hydex-desktop"));
-    await assert.rejects(
-      () => createPatchedDeviceKeyClient(directorySymlinkHome).createDeviceKey("test"),
-      /config path must be a regular directory/,
-    );
-
-    const storeSymlinkHome = path.join(root, "store-symlink");
-    const storeSymlinkPaths = remoteControlKeyStorePaths(storeSymlinkHome);
-    fs.mkdirSync(storeSymlinkPaths.directory, { recursive: true, mode: 0o700 });
-    const target = path.join(root, "sensitive-target");
-    fs.writeFileSync(target, "unchanged", { mode: 0o600 });
-    fs.symlinkSync(target, storeSymlinkPaths.store);
-    await assert.rejects(
-      () => createPatchedDeviceKeyClient(storeSymlinkHome).createDeviceKey("test"),
-      /must be a regular file/,
-    );
-    assert.equal(fs.readFileSync(target, "utf8"), "unchanged");
-
-    const fifoHome = path.join(root, "fifo");
-    const fifoPaths = remoteControlKeyStorePaths(fifoHome);
-    fs.mkdirSync(fifoPaths.directory, { recursive: true, mode: 0o700 });
-    const mkfifo = spawnSync("mkfifo", [fifoPaths.store], { encoding: "utf8" });
-    assert.equal(mkfifo.status, 0, mkfifo.stderr);
-    fs.chmodSync(fifoPaths.store, 0o600);
-    await assert.rejects(
-      () => createPatchedDeviceKeyClient(fifoHome).getDeviceKeyPublic("missing"),
-      /must be a regular file/,
-    );
-
-    const lockSymlinkHome = path.join(root, "lock-symlink");
-    const lockClient = createPatchedDeviceKeyClient(lockSymlinkHome);
-    await lockClient.createDeviceKey("test");
-    const lockPaths = remoteControlKeyStorePaths(lockSymlinkHome);
-    fs.rmSync(lockPaths.lock);
-    fs.symlinkSync(target, lockPaths.lock);
-    await assert.rejects(
-      () => lockClient.createDeviceKey("test"),
-      /ELOOP|too many symbolic links|must be a regular file/,
-    );
-    assert.equal(fs.readFileSync(target, "utf8"), "unchanged");
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store enforces paths, permissions, and size bounds", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-bounds-"));
-  try {
-    await assert.rejects(
-      () => createPatchedDeviceKeyClient("relative-config").createDeviceKey("test"),
-      /config root must be absolute/,
-    );
-
-    const directoryModeHome = path.join(root, "directory-mode");
-    const directoryModePaths = remoteControlKeyStorePaths(directoryModeHome);
-    fs.mkdirSync(directoryModePaths.directory, { recursive: true, mode: 0o755 });
-    await assert.rejects(
-      () => createPatchedDeviceKeyClient(directoryModeHome).createDeviceKey("test"),
-      /directory permissions must be 0700/,
-    );
-
-    const storeModeHome = path.join(root, "store-mode");
-    const storeModeClient = createPatchedDeviceKeyClient(storeModeHome);
-    const storeModeKey = await storeModeClient.createDeviceKey("test");
-    const storeModePaths = remoteControlKeyStorePaths(storeModeHome);
-    fs.chmodSync(storeModePaths.store, 0o640);
-    await assert.rejects(
-      () => storeModeClient.getDeviceKeyPublic(storeModeKey.keyId),
-      /permissions must be 0600/,
-    );
-
-    const oversizedHome = path.join(root, "oversized");
-    const oversizedPaths = remoteControlKeyStorePaths(oversizedHome);
-    fs.mkdirSync(oversizedPaths.directory, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(oversizedPaths.store, Buffer.alloc(1_048_577), { mode: 0o600 });
-    await assert.rejects(
-      () => createPatchedDeviceKeyClient(oversizedHome).getDeviceKeyPublic("missing"),
-      /exceeds size limit/,
-    );
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("Linux device-key store enforces its schema and key-count boundary", async () => {
-  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-key-count-"));
-  try {
-    const client = createPatchedDeviceKeyClient(configHome);
-    const created = await client.createDeviceKey("test");
-    const { store } = remoteControlKeyStorePaths(configHome);
-    const persisted = JSON.parse(fs.readFileSync(store, "utf8"));
-    const record = persisted.keys[created.keyId];
-    const records = (length) => Object.fromEntries(
-      Array.from({ length }, (_, index) => {
-        const keyId = `key-${index}`;
-        return [keyId, { ...record, keyId }];
-      }),
-    );
-    persisted.keys = records(64);
-    fs.writeFileSync(store, `${JSON.stringify(persisted)}\n`, { mode: 0o600 });
-    fs.chmodSync(store, 0o600);
-    assert.equal((await client.getDeviceKeyPublic("key-0")).keyId, "key-0");
-
-    persisted.keys = records(65);
-    fs.writeFileSync(store, `${JSON.stringify(persisted)}\n`, { mode: 0o600 });
-    await assert.rejects(() => client.getDeviceKeyPublic("key-0"), /exceeds key limit/);
-
-    persisted.keys = records(1);
-    persisted.keys["key-0"].algorithm = "unexpected";
-    fs.writeFileSync(store, `${JSON.stringify(persisted)}\n`, { mode: 0o600 });
-    await assert.rejects(() => client.getDeviceKeyPublic("key-0"), /record is invalid/);
-
-    persisted.keys["key-0"] = { ...record, keyId: "key-0" };
-    persisted.version = 3;
-    fs.writeFileSync(store, `${JSON.stringify(persisted)}\n`, { mode: 0o600 });
-    await assert.rejects(() => client.getDeviceKeyPublic("key-0"), /schema is invalid/);
-  } finally {
-    fs.rmSync(configHome, { recursive: true, force: true });
-  }
-});
-
 test("remote mobile control feature participates in ASAR patching and reports", () => {
   withTempFeatureRoot(["remote-mobile-control"], (root) => {
     withFeatureRootEnv(root, () => {
       const source = syntheticMainBundle();
       const patched = patchMainBundleSource(source, null);
-      assert.match(patched, /codexLinuxRemoteControlDeviceKeyClient/);
+      assert.equal(patched, source);
 
       const tempApp = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-app-"));
       try {
@@ -3772,7 +2847,7 @@ test("remote mobile control feature participates in ASAR patching and reports", 
 
         const readMain = (key) => fs.readFileSync(path.join(buildDir, RSPACK_REMOTE_MOBILE_MAIN[key]), "utf8");
         const readAsset = (key) => fs.readFileSync(path.join(assetsDir, RSPACK_REMOTE_MOBILE_ASSETS[key]), "utf8");
-        assert.match(readMain("deviceKey"), /codexLinuxRemoteControlDeviceKeyClient/);
+        assert.ok(readMain("deviceKey").includes(source));
         assert.match(readMain("appServer"), /codexLinuxRemoteMobileLocalAppServerArgs/);
         assert.match(readMain("appServer"), /`--remote-control`/);
         assert.match(readMain("featureSync"), /\{\.\.\.e,remote_control:!0\}/);
@@ -3805,7 +2880,6 @@ test("remote mobile control feature participates in ASAR patching and reports", 
           .map((patch) => [patch.name.replace("feature:remote-mobile-control:", ""), patch.status]));
         assert.equal(report.patches.some((patch) => patch.sourceKind === "core"), false);
         for (const id of [
-          "linux-remote-control-device-key",
           "linux-remote-control-client-revocation-recovery",
           "linux-remote-mobile-app-server-remote-control",
           "linux-remote-control-load-gate",
@@ -3826,6 +2900,7 @@ test("remote mobile control feature participates in ASAR patching and reports", 
         ]) {
           assert.equal(statuses[id], "applied", id);
         }
+        assert.equal(statuses["linux-remote-control-device-key"], "already-applied");
         assert.equal(statuses["linux-remote-control-auto-connect-contract"], "already-applied");
 
         const secondReport = createPatchReport();
@@ -3852,7 +2927,8 @@ test("remote mobile control feature participates in ASAR patching and reports", 
         const driftedHost = 'console.log("drifted utility host");';
         fs.writeFileSync(path.join(buildDir, RSPACK_REMOTE_MOBILE_MAIN.appServer), driftedHost);
         const driftReport = createPatchReport();
-        captureWarns(() => patchExtractedApp(tempApp, { ...patchOptions, report: driftReport }));
+        assert.throws(() => captureWarns(() => patchExtractedApp(tempApp, { ...patchOptions, report: driftReport })),
+          { code: "PATCH_INTEGRITY_FAILURE" });
         assert.ok(enabledFeatureFailuresFromReport(driftReport).some((patch) =>
           patch.name === "feature:remote-mobile-control:linux-remote-mobile-app-server-remote-control",
         ));
@@ -3898,75 +2974,9 @@ function applyToSignedChunks(patchFn) {
   return owner;
 }
 
-test(
-  "signed main-process chunk gets the Linux device-key addon behind the upstream provider",
-  { skip: SIGNED_APP == null },
-  async () => {
-    const owner = applyToSignedChunks(applyLinuxRemoteControlDeviceKeyPatch);
-    const { patched } = owner;
-    const construction = patched.match(
-      /this\.remoteControlDeviceKeyClient=process\.platform===`linux`\?codexLinuxRemoteControlDeviceKeyClient\(([\w$]+)\):new \1\(/u,
-    );
-    assert.notEqual(construction, null);
-    const provider = construction[1];
-
-    // Run the injected addon with the signed provider classes and payload
-    // validators exactly as they ship: the injected declarations with the base
-    // provider that follows them, then the separately declared signing
-    // subclass with its nonce pattern and module-level validators.
-    // The base getAddon (native addon + schema) is replaced and never runs.
-    const injectedStart = patched.indexOf("const codexLinuxRemoteControlPath=");
-    const baseStart = patched.indexOf("class ", patched.indexOf("function codexLinuxRemoteControlDeviceKeyClient(", injectedStart));
-    const baseEnd = patched.indexOf("class ", baseStart + 1);
-    const providerStart = patched.indexOf(`class ${provider} extends `, baseEnd);
-    assert.ok(injectedStart >= 0 && baseStart > injectedStart && providerStart > baseEnd);
-    const nonceStart = patched.lastIndexOf("}let ", providerStart) + 1;
-    assert.match(patched.slice(nonceStart, providerStart), /^let [\w$]+=\/[^/]+\/u;$/u);
-    const slice = patched.slice(injectedStart, baseEnd) +
-      patched.slice(nonceStart, patched.indexOf("class ", providerStart + 1));
-
-    const configHome = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-mobile-signed-key-"));
-    try {
-      const context = {
-        Buffer,
-        clearTimeout,
-        console,
-        module: { exports: {} },
-        process: { env: { XDG_CONFIG_HOME: configHome }, getuid: process.getuid.bind(process), pid: process.pid, platform: "linux" },
-        require,
-        setTimeout,
-        __filename: path.join(configHome, owner.name),
-      };
-      vm.runInNewContext(
-        `${slice};module.exports=codexLinuxRemoteControlDeviceKeyClient(${provider});`,
-        context,
-      );
-      const client = context.module.exports;
-      const created = await client.createDeviceKey();
-      assert.equal(created.algorithm, "ecdsa_p256_sha256");
-      const signature = await client.signDeviceKey(created.keyId, validEnrollmentPayload());
-      const signedPayload = Buffer.from(signature.signedPayloadBase64, "base64");
-      assert.equal(JSON.parse(signedPayload.toString("utf8")).domain, "codex-device-key-sign-payload/v1");
-      const publicKey = crypto.createPublicKey({
-        format: "der",
-        key: Buffer.from(created.publicKeySpkiDerBase64, "base64"),
-        type: "spki",
-      });
-      assert.equal(
-        crypto.verify("sha256", signedPayload, publicKey, Buffer.from(signature.signatureDerBase64, "base64")),
-        true,
-      );
-      await assert.rejects(
-        () => client.signDeviceKey(created.keyId, validEnrollmentPayload({ nonce: "short" })),
-        /Invalid remote-control device-key nonce/u,
-      );
-      await client.deleteDeviceKey(created.keyId);
-      await assert.rejects(() => client.getDeviceKeyPublic(created.keyId), /not found/);
-    } finally {
-      fs.rmSync(configHome, { recursive: true, force: true });
-    }
-  },
-);
+test("signed Linux Desktop retains the native device-key policy", { skip: SIGNED_APP == null }, () => {
+  assert.deepEqual(validateNativeDeviceKeyProvider(SIGNED_APP), { matched: true, changed: false });
+});
 
 test(
   "signed main-process chunk recovers bare 403 key-material errors",

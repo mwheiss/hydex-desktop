@@ -43,12 +43,8 @@ or `make install-native` workflow; `make gentoo` generates the package without
 installing it after the app has been built. The feature remains disabled by
 default.
 
-The device-key store needs `flock`, supplied by the feature's
-`sys-apps/util-linux` runtime dependency. The cold-start hook is a declarative
-resource, so Gentoo validates its presence and executable mode and preserves
-that mode in the packaged payload. The feature adds no bootstrap or Portage
-build/merge dependency. Portage continues to own native updates with
-`PACKAGE_WITH_UPDATER=0`.
+The cold-start hook is a declarative resource. Gentoo validates its presence and
+executable mode and preserves that mode in the package.
 
 This ebuild uses the existing Desktop-owned app-server path and does not install
 or enable an OpenRC or systemd remote-control service. Package builds have been
@@ -58,10 +54,8 @@ not been tested.
 
 What it changes:
 
-- Replaces the upstream native `remote-control-device-key.node` addon with a
-  Linux JavaScript ECDSA P-256 key store. The upstream device-key provider
-  still serializes and validates every signing payload; only its addon is
-  swapped.
+- Uses the signed Linux device-key addon. The native provider enforces the
+  requested protection policy for key creation and signing, including TPM availability.
 - Adds the bare `Remote-control client key material missing` 403 detail to the
   upstream re-enrollment predicate, which only recognizes the prefixed form.
 - Lets the remote-control Connections UI render on Linux when upstream marks
@@ -90,32 +84,6 @@ What it changes:
 - Preserves the official Chrome Browser Use client. Upstream now routes browser
   RPCs through its browser service and owns backend eligibility and preferences;
   the retired client allowlist workaround is no longer staged.
-- Persists the private key material at
-  `~/.config/hydex-desktop/remote-control-device-keys/remote-control-device-keys-v1.json`
-  with `0600` file permissions inside a dedicated `0700` directory. Updates are
-  serialized with a safely resolved `flock`/`sh` helper, including migrations
-  triggered by reading or signing a key. A replacement fsyncs its temporary
-  file before an atomic rename; the rename is the commit point and is followed
-  by a best-effort directory fsync. If that final fsync fails, the committed
-  replacement remains in use and a warning reports that crash durability was
-  not confirmed. Unsafe ownership, permissions, file types, schema, or size
-  are rejected. An existing key file at the previous location is moved into the
-  private directory on first use.
-- Encrypts private key material with Electron `safeStorage` when the Linux
-  desktop exposes GNOME Secret Service/libsecret or KWallet. The hardened JSON
-  store keeps only public metadata and a base64 ciphertext in that mode.
-- Records the selected storage backend (`gnome_libsecret`, `kwallet`,
-  `kwallet5`, or `kwallet6`) in the key metadata. Electron's `basic_text`
-  backend is deliberately not treated as a keychain because it does not provide
-  OS-protected storage.
-- If no usable keychain is available, creation falls back to the existing
-  file-backed PEM protected by `0600` permissions and emits a warning. This is
-  a compatibility fallback, not equivalent protection to a desktop keychain or
-  macOS Secure Enclave.
-- Existing file-backed PEM records migrate to `safeStorage` on first read when
-  a usable backend is available. Encryption and pre-rename write failures leave
-  the original file intact; a post-rename directory-fsync warning does not roll
-  back the already committed replacement.
 - Preserves `remote_control = true` / `features.remote_control = true` in the
   local Codex config instead of letting upstream strip it before app-server
   startup.
@@ -150,7 +118,7 @@ feature descriptor to appear exactly once in this table.
 
 | Descriptor | Primary responsibility | Contract |
 | --- | --- | --- |
-| `linux-remote-control-device-key` | `outbound-control` | Provides the client key used to enroll this Desktop against another remote-control host. |
+| `linux-remote-control-device-key` | `outbound-control` | Verifies that enrollment uses the signed native key provider and its protection policy. |
 | `linux-remote-control-client-revocation-recovery` | `outbound-control` | Clears revoked client material before re-enrollment. |
 | `linux-remote-mobile-app-server-remote-control` | `mobile-host` | Starts a native Desktop-owned app-server or proxies Desktop RPCs to a declarative owner. |
 | `linux-remote-control-load-gate` | `outbound-control` | Allows remote-control environments to load in Connections. |
@@ -304,26 +272,9 @@ The doctor report should show the KWin window backend, XDG Desktop Portal, and
 input checks as ready. The windows report should return `"backend": "kwin"` with
 a non-empty `windows` list.
 
-Known risks:
-
-- This is not equivalent to macOS Secure Enclave-backed storage. Private key
-  material is protected by the desktop keychain when available; the
-  `file_0600` fallback is protected only by ordinary user file permissions.
-- OpenAI may still reject Linux host enrollment or outbound authorization
-  server-side. This feature only removes local macOS-only blockers in the
-  repackaged app.
-- Treat this as experimental account-level remote-control plumbing.
-
-Keychain diagnostics:
-
-- Inspect the `storageBackend` and `detectedBackend` fields in
-  `remote-control-device-keys-v1.json` without sharing the private values.
-- `storageBackend` set to `gnome_libsecret` or `kwallet*` means the private key
-  is stored as Electron `safeStorage` ciphertext.
-- `storageBackend` set to `file_0600` means the session had no usable keychain,
-  selected `basic_text`, or was running without Electron safe storage. The
-  launcher log contains a warning with the detected backend but never logs key
-  material, ciphertext, signatures, or tokens.
+Remote enrollment requires the account's permission and a key backend accepted by
+the signed application. An existing software key from an older Hydex build may require
+fresh pairing through Connections. The updater does not read, migrate or remove that key.
 
 Run the feature tests with:
 
