@@ -28,14 +28,14 @@ function fixture(t, enabled = ["remote-mobile-control"]) {
   return { dir, writeConfig, options: { featuresRoot: path.join(root, "linux-features"), featuresConfigPath } };
 }
 
-test("Gentoo remote mobile support adds only the runtime key-store lock dependency", (t) => {
+test("Gentoo remote mobile support uses the signed package dependencies", (t) => {
   const f = fixture(t);
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "feature.json"), "utf8"));
   assert.equal(manifest.defaultEnabled, true);
   assert.equal(manifest.gentoo.supported, true);
   assert.deepEqual(gentooFeaturePlan(f.options), {
     enabled: ["remote-mobile-control"],
-    dependencies: { bootstrap: [], BDEPEND: [], DEPEND: [], RDEPEND: ["sys-apps/util-linux"], IDEPEND: [] },
+    dependencies: { bootstrap: [], BDEPEND: [], DEPEND: [], RDEPEND: [], IDEPEND: [] },
   });
   f.writeConfig([]);
   assert.deepEqual(gentooFeaturePlan(f.options).dependencies, {
