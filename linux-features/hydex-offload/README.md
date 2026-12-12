@@ -13,6 +13,13 @@ option, and selected-mode wordmark from `Codex` to `Hydex`, including every
 bundled locale catalog. Internal Codex executable names, profile paths, message
 identifiers, protocols, and service contracts remain unchanged.
 
+**Settings → General → Show ChatGPT chats and projects in Hydex** is off by
+default. In Hydex mode, the sidebar shows Codex threads and local projects.
+Local projects linked to ChatGPT projects appear under their local identity
+with their Codex threads. Turn the setting on to use the upstream mixed
+sidebar when available. The preference takes effect immediately and is saved
+across restarts.
+
 ## Requirements
 
 This feature changes the desktop UI and app-server requests and replaces the
@@ -124,7 +131,7 @@ bundles the same Codex version. If the official version advances first, the
 update fails closed until the desktop package is rebuilt with a corresponding
 Hydex binary.
 
-All nine patch descriptors are required when this feature is enabled. The
+All patch descriptors are required when this feature is enabled. The
 current official rspack bundle splits the model picker, its next-turn updater,
 and the submit adapters into separate chunks. Every duplicated updater and
 submit adapter is validated and patched before any copy is written. Localized
