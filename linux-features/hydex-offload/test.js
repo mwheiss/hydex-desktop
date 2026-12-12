@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const { sidebarSource, settingsSource } = require("./fixtures/sidebar.js");
 
 const {
   createPatchReport,
@@ -351,6 +352,7 @@ test("feature loader exposes every enforced branding and offload surface", () =>
           "optional",
           true,
         ],
+        ["feature:hydex-offload:hydex-sidebar-visibility", "extracted-app:post-webview", "optional", true],
       ],
     );
   });
@@ -567,6 +569,7 @@ test("descriptors target the semantic current bundle owners", () => {
       ["hydex-full-local-credit-admission", "webview-asset"],
       ["hydex-full-local-submit-admission", "extracted-app:pre-webview"],
       ["hydex-product-mode-locale-labels", "extracted-app:post-webview"],
+      ["hydex-sidebar-visibility", "extracted-app:post-webview"],
     ],
   );
   assert.deepEqual(descriptors[1].assetNeedles, ["AppServerRequestClient is missing a message dispatcher"]);
@@ -905,12 +908,14 @@ test("feature descriptors patch every extracted surface in phase order", () => {
     writeWebviewAsset(extractedDir,"async/picker-current.js",localComposerFixture());
     writeWebviewAsset(extractedDir,"async/adapter-current.js",fullLocalSubmitFixture());
     writeWebviewAsset(extractedDir,"async/en-current.js",localeProductModeFixture());
+    writeWebviewAsset(extractedDir,"async/sidebar-current.js",sidebarSource);
+    writeWebviewAsset(extractedDir,"async/settings-current.js",settingsSource);
     const report=createPatchReport(); report.enabledFeatures=["hydex-offload"];
     const patches=hydexDescriptors(featuresRoot);
     applyExtractedAppPatchDescriptors(extractedDir,patches,{},report,"extracted-app:pre-webview");
     applyWebviewAssetPatchDescriptors(extractedDir,patches,{},report);
     applyExtractedAppPatchDescriptors(extractedDir,patches,{},report,"extracted-app:post-webview");
-    assert.equal(report.patches.length,9);
+    assert.equal(report.patches.length,10);
     assert.ok(report.patches.every(entry=>entry.status==="applied"));
     assert.deepEqual(enabledFeatureFailuresFromReport(report),[]);
     assert.match(fs.readFileSync(path.join(extractedDir,"webview/assets/async/bridge-current.js"),"utf8"),new RegExp(REQUEST_MARKER));
@@ -930,7 +935,7 @@ test("a missing enabled surface rejects the candidate", () => {
       applyExtractedAppPatchDescriptors(extractedDir,patches,{},report,"extracted-app:post-webview");
     });
     const failed=enabledFeatureFailuresFromReport(report).map(entry=>entry.name.replace("feature:hydex-offload:","")).sort();
-    assert.deepEqual(failed,["hydex-offload-next-turn-updater","hydex-product-mode-label","hydex-product-mode-selected-label","hydex-offload-composer-control","hydex-full-local-credit-admission","hydex-full-local-submit-admission","hydex-product-mode-locale-labels"].sort());
+    assert.deepEqual(failed,["hydex-offload-next-turn-updater","hydex-product-mode-label","hydex-product-mode-selected-label","hydex-offload-composer-control","hydex-full-local-credit-admission","hydex-full-local-submit-admission","hydex-product-mode-locale-labels","hydex-sidebar-visibility"].sort());
   }));
 });
 

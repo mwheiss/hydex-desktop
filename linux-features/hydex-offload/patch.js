@@ -5,6 +5,7 @@ const path = require("node:path");
 const { findMatchingBrace, escapeRegExp } = require("../../scripts/patches/lib/minified-js.js");
 const { listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
 const { patchBreaksJavaScriptSyntax } = require("../../scripts/patches/lib/javascript-syntax.js");
+const { applySidebarPatch } = require("./sidebar.js");
 
 const IDENT = "[A-Za-z_$][\\w$]*";
 const FULL_LOCAL_MARKER = "codexLinuxHydexFullLocalCreditGate";
@@ -691,6 +692,13 @@ const descriptors = [
     order: 20720,
     ciPolicy: "optional",
     apply: applyHydexProductModeLocalePatch,
+  },
+  {
+    id: "hydex-sidebar-visibility",
+    phase: "extracted-app:post-webview",
+    order: 20721,
+    ciPolicy: "optional",
+    apply: applySidebarPatch,
   },
 ];
 
