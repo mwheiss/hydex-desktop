@@ -64,13 +64,19 @@ validate_hydex_binary() {
     protocol_probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/hydex-full-protocol.XXXXXX")"
     "$binary" app-server generate-json-schema --out "$protocol_probe_dir" >/dev/null 2>&1 || \
         fail "Hydex CLI cannot report its Full protocol capability: $binary"
-    python3 - "$protocol_probe_dir/ClientRequest.json" <<'PY_FULL_PROTOCOL' || fail "Hydex CLI does not support the Full offload mode: $binary"
+    python3 - "$protocol_probe_dir/ClientRequest.json" <<'PY_FULL_PROTOCOL' || fail "Hydex CLI does not support the Full offload mode and model selector: $binary"
 import json
 from pathlib import Path
 import sys
 
 schema = json.loads(Path(sys.argv[1]).read_text())
 assert "force_full" in schema["definitions"]["ModelOffloadRuntimeOverride"]["enum"]
+methods = {
+    method
+    for variant in schema.get("oneOf", [])
+    for method in variant.get("properties", {}).get("method", {}).get("enum", [])
+}
+assert {"hydex/offloadModels/read", "hydex/offloadModels/select"} <= methods
 PY_FULL_PROTOCOL
     rm -rf -- "$protocol_probe_dir"
     protocol_probe_dir=""
