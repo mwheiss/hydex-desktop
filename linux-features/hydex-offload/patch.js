@@ -6,6 +6,7 @@ const { findMatchingBrace, escapeRegExp } = require("../../scripts/patches/lib/m
 const { listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
 const { patchBreaksJavaScriptSyntax } = require("../../scripts/patches/lib/javascript-syntax.js");
 const { applySidebarPatch } = require("./sidebar.js");
+const createOffloadModelControl = require("./offload-model-control.js");
 
 const IDENT = "[A-Za-z_$][\\w$]*";
 const FULL_LOCAL_MARKER = "codexLinuxHydexFullLocalCreditGate";
@@ -13,6 +14,8 @@ const FULL_LOCAL_SUBMIT_MARKER = "codexLinuxHydexFullLocalSubmitGate";
 const REQUEST_MARKER = "codexLinuxHydexOffloadRequest";
 const QUEUE_MARKER = "codexLinuxHydexOffloadQueue";
 const CONTROL_MARKER = "codexLinuxHydexOffloadControl";
+const MODEL_CONTROL = "codexLinuxHydexOffloadModelControl";
+const MODEL_REQUEST = "codexLinuxHydexOffloadModels";
 const NEXT_TURN_MARKER = "codexLinuxHydexOffloadNextTurn";
 const PRODUCT_MODE_LABEL_MARKER = "codexLinuxHydexProductModeLabel";
 const PRODUCT_MODE_SELECTED_LABEL_MARKER = "codexLinuxHydexProductModeSelectedLabel";
@@ -262,7 +265,7 @@ function requestBridgeMatches(source) {
 function matchesHydexRequestBridgeContract(source) {
   return source.includes(REQUEST_MARKER)
     ? source.includes("codexLinuxHydexFullLocalConfigured") && source.includes("force_full") &&
-      source.includes(QUEUE_MARKER)
+      source.includes(QUEUE_MARKER) && source.includes(MODEL_REQUEST)
     : requestBridgeMatches(source).length === 1;
 }
 
@@ -283,6 +286,8 @@ function applyHydexRequestBridgePatch(source) {
   const paramsVar = match[2];
   const defaultDispatchContext = match[4] ? "&&" + match[4] + "==null" : "";
   const injection =
+    `if((this.hostId===\`local\`||(this.hostId==null&&!globalThis.${MODEL_REQUEST}))${defaultDispatchContext}){globalThis.${MODEL_REQUEST}=id=>id===void 0?` +
+    `this.sendRequest(\`hydex/offloadModels/read\`):this.sendRequest(\`hydex/offloadModels/select\`,{id})}` +
     // Queue add can start an idle thread immediately. Apply routing first; unknown
     // override fields on queue requests would otherwise be silently ignored.
     `if((this.hostId==null||this.hostId===\`local\`)&&` +
@@ -331,7 +336,8 @@ function composerContractMatches(source) {
 function matchesHydexComposerContract(source) {
   return source.includes(CONTROL_MARKER)
     ? source.includes(`const ${CONTROL_MARKER}=(function(codexLinuxHydexReact,codexLinuxHydexJsx){return function ${CONTROL_MARKER}(`) &&
-      source.includes('"data-value":`force_full`') && source.includes("Hydex full")
+      source.includes('"data-value":`force_full`') && source.includes("Hydex full") &&
+      source.includes(MODEL_CONTROL)
     : composerContractMatches(source).length === 1;
 }
 
@@ -409,6 +415,7 @@ function applyHydexComposerControlPatch(source) {
     `\"data-value\":\`force_off\`,onClick:c,className:f+(t===\`force_off\`?\` bg-primary-ghost-hover\`:\`\`),` +
     `children:[\`Hydex off\`,t===\`force_off\`?(0,codexLinuxHydexJsx.jsx)(\`span\`,{\"aria-hidden\":!0,children:\`✓\`}):null]})]})]})}` +
     `})(${reactAlias},${jsxAlias});`;
+  const modelControl = `const ${MODEL_CONTROL}=(${createOffloadModelControl.toString()})(${reactAlias},${jsxAlias});`;
   const onApply =
     `${conversationVar}==null?void 0:e=>${modelSelectionVar}.setModelAndReasoningEffortForNextTurn(` +
     `${modelSettingsVar}.model,${modelSettingsVar}.reasoningEffort,` +
@@ -416,12 +423,14 @@ function applyHydexComposerControlPatch(source) {
   const replacementTail =
     `,(0,${jsxAlias}.jsxs)(\`span\`,{className:\`inline-flex min-w-0 items-center gap-1\`,` +
     `children:[${resultVar},${hostVar}==null||${hostVar}===\`local\`?` +
-    `(0,${jsxAlias}.jsx)(${CONTROL_MARKER},{onApply:${onApply}}):null]})}`;
+    `(0,${jsxAlias}.jsx)(${CONTROL_MARKER},{onApply:${onApply}}):null,` +
+    `${hostVar}==null||${hostVar}===\`local\`?(0,${jsxAlias}.jsx)(${MODEL_CONTROL},{}):null]})}`;
   const patchedRegion = region.slice(0, -originalTail.length) + replacementTail;
   // Current rspack exports the picker as an anonymous function value. Keep
   // the helper in a one-time closure around that value, so its React component
   // identity survives renders and the surrounding export remains an expression.
-  const replacement = signature.named ? helper + patchedRegion : `(()=>{${helper}return ${patchedRegion}})()`;
+  const controls = helper + modelControl;
+  const replacement = signature.named ? controls + patchedRegion : `(()=>{${controls}return ${patchedRegion}})()`;
   return source.slice(0,functionStart)+replacement+source.slice(functionEnd);
 }
 

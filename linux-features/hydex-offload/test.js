@@ -263,8 +263,14 @@ function writeWebviewAsset(extractedDir, name, source) {
   fs.writeFileSync(path.join(assetsDir, name), source);
 }
 
-function writeFakeCodex(filePath, version, { hydex = false, full = true } = {}) {
+function writeFakeCodex(filePath, version, { hydex = false, full = true, modelPicker = true } = {}) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const schema = {
+    definitions: {ModelOffloadRuntimeOverride: {enum: full ? ["force_on", "force_full", "force_off"] : ["force_on", "force_off"]}},
+    oneOf: modelPicker ? ["read", "select"].map((action) => ({
+      properties: {method: {enum: [`hydex/offloadModels/${action}`]}},
+    })) : [],
+  };
   fs.writeFileSync(filePath, [
     "#!/bin/sh",
     "case \"${1:-}\" in",
@@ -273,7 +279,7 @@ function writeFakeCodex(filePath, version, { hydex = false, full = true } = {}) 
       ? "  --help) printf '%s\\n' '--offload' '--no-offload' ;;"
       : "  --help) printf '%s\\n' 'official codex' ;;",
     hydex
-      ? `  app-server) shift 2; full_schema_dir=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--out" ]; then shift; full_schema_dir="$1"; fi; shift; done; mkdir -p "$full_schema_dir"; printf '%s\\n' '${JSON.stringify({definitions:{ModelOffloadRuntimeOverride:{enum:full?["force_on","force_full","force_off"]:["force_on","force_off"]}}})}' > "$full_schema_dir/ClientRequest.json" ;;`
+      ? `  app-server) shift 2; full_schema_dir=""; while [ "$#" -gt 0 ]; do if [ "$1" = "--out" ]; then shift; full_schema_dir="$1"; fi; shift; done; mkdir -p "$full_schema_dir"; printf '%s\\n' '${JSON.stringify(schema)}' > "$full_schema_dir/ClientRequest.json" ;;`
       : "  app-server) exit 1 ;;",
     "  *) exit 0 ;;",
     "esac",
@@ -1216,10 +1222,107 @@ test("composer control is only rendered for local hosts", () => {
   };
   const render = vm.runInNewContext(applyHydexComposerControlPatch(localComposerFixture()) + ";localModelPicker", context);
   for (const host of [undefined, "local", "remote-host", "cloud:test"]) {
-    const control = render({permissionsHostId: host}).props.children[1];
-    if (host == null || host === "local") assert.equal(control.type.name, CONTROL_MARKER);
-    else assert.equal(control, null);
+    const [, control, model] = render({permissionsHostId: host}).props.children;
+    if (host == null || host === "local") {
+      assert.equal(control.type.name, CONTROL_MARKER);
+      assert.equal(model.type.name, "HydexOffloadModelControl");
+    } else {
+      assert.equal(control, null);
+      assert.equal(model, null);
+    }
   }
+});
+
+test("model picker reads and selects only through the local request client", async () => {
+  const context = {};
+  const Client = vm.runInNewContext(applyHydexRequestBridgePatch(requestBridgeFixture()) + ";AppServerClient", context);
+  const remote = new Client();
+  remote.hostId = "remote-host";
+  await remote.sendRequest("thread/list", {});
+  assert.equal(context.codexLinuxHydexOffloadModels, undefined);
+
+  const local = new Client();
+  local.hostId = "local";
+  await local.sendRequest("thread/list", {});
+  assert.equal((await context.codexLinuxHydexOffloadModels()).method, "hydex/offloadModels/read");
+  const select = await context.codexLinuxHydexOffloadModels("kimi-k3.1-pro");
+  assert.equal(select.method, "hydex/offloadModels/select");
+  assert.equal(select.params.id, "kimi-k3.1-pro");
+});
+
+test("model picker shows the saved model and reports a rejected selection", async () => {
+  const effects = [];
+  const state = [];
+  const refs = [];
+  let stateIndex = 0;
+  let refIndex = 0;
+  const react = {
+    useEffect(effect) { effects[0] ??= effect; },
+    useState(initial) {
+      const index = stateIndex++;
+      if (!(index in state)) state[index] = initial;
+      return [state[index], (next) => { state[index] = next; }];
+    },
+    useRef(initial) { return refs[refIndex++] ??= { current: initial }; },
+  };
+  const catalog = {
+    selected: "configured",
+    models: [
+      { id: "configured", label: "Configured provider" },
+      { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", backend: "SwissAI · CSCS L1" },
+    ],
+  };
+  const calls = [];
+  let allowSelection = false;
+  const context = {
+    React: react,
+    jsx: {
+      jsx: (type, props) => ({ type, props }),
+      jsxs: (type, props) => ({ type, props }),
+    },
+    window: { addEventListener() {}, removeEventListener() {} },
+    async codexLinuxHydexOffloadModels(id) {
+      calls.push(id);
+      if (id === undefined) return catalog;
+      if (!allowSelection) throw new Error("Add the SwissAI key first.");
+      return { ...catalog, selected: id };
+    },
+  };
+  const patched = applyHydexComposerControlPatch(localComposerFixture());
+  const start = patched.indexOf("const codexLinuxHydexOffloadModelControl=");
+  const end = patched.indexOf("function localModelPicker", start);
+  const control = vm.runInNewContext(
+    patched.slice(start, end) + ";codexLinuxHydexOffloadModelControl",
+    context,
+  );
+  const render = () => {
+    stateIndex = refIndex = 0;
+    return control().props.children;
+  };
+  const flushed = () => new Promise(setImmediate);
+  render();
+  const cleanup = effects[0]();
+  await flushed();
+  let [button, menu] = render();
+  assert.equal(button.props.title, "Configured provider");
+  const kimiOption = menu.props.children[3];
+  assert.equal(kimiOption.props.children[0].props.children[0], "Kimi K3.1 Pro");
+  assert.equal(kimiOption.props["aria-checked"], false);
+
+  kimiOption.props.onClick();
+  await flushed();
+  [button, menu] = render();
+  assert.equal(button.props.title, "Configured provider");
+  assert.equal(menu.props.children[0].props.children, "Add the SwissAI key first.");
+
+  allowSelection = true;
+  menu.props.children[3].props.onClick();
+  await flushed();
+  [button, menu] = render();
+  assert.equal(button.props.title, "Kimi K3.1 Pro");
+  assert.equal(menu.props.children[3].props["aria-checked"], true);
+  assert.deepEqual(calls, [undefined, "kimi-k3.1-pro", "kimi-k3.1-pro"]);
+  cleanup();
 });
 
 test("queued submissions apply the current Hydex routing before they can start", async () => {

@@ -2,7 +2,8 @@
 
 This opt-in feature adds a compact `Hydex auto`, `Hydex on`, `Hydex full`, and `Hydex off`
 selector next to the local model picker. It applies the selection to Hydex's
-`modelOffloadOverride` app-server setting.
+`modelOffloadOverride` app-server setting. The adjacent **Offload model** dropdown
+sets the target for requests that route through offload.
 
 The control is attached only to the local app-server composer used by Codex
 and local ChatGPT Work tasks. It is not added to Chat or cloud Work, which use
@@ -24,7 +25,8 @@ across restarts.
 
 This feature changes the desktop UI and app-server requests and replaces the
 official Codex executable staged at `resources/codex` with a corresponding
-Hydex release binary. This is the same integration shape used by the Hydex VS
+Hydex release binary. The backend must also support the Hydex offload model
+app-server methods. This is the same integration shape used by the Hydex VS
 Code patch: the host continues launching its ordinary bundled `codex` path,
 but that path contains Hydex.
 
@@ -117,6 +119,13 @@ replace it with a native HTML `select`: Chromium's native X11 popup can ignore
 the webview's dark theme and render unreadable light-background options.
 
 ## Failure behavior
+
+Desktop and CLI share the model selection under `CODEX_HOME`. **Configured
+provider** uses `[model_offload]`. SwissAI choices run on the listed SwissAI
+backend and require the serving API key in `~/.codex/swissai-api-key` (or the
+equivalent path under a custom `CODEX_HOME`). `codex offload-model key-file`
+creates the file if needed. The app server applies an accepted choice to
+subsequent turns, including in existing local threads.
 
 Hydex rejects `force_on` and `force_full` when no valid local offload provider is configured.
 The desktop preserves that error; it does not silently fall back to the primary
