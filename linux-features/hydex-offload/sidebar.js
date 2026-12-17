@@ -5,7 +5,7 @@ const path = require("node:path");
 const { listWebviewScriptAssets } = require("../../scripts/patches/lib/assets.js");
 const { settingsContract, webpackFactory } = require("../../scripts/patches/lib/general-settings.js");
 const { patchBreaksJavaScriptSyntax } = require("../../scripts/patches/lib/javascript-syntax.js");
-const { escapeRegExp } = require("../../scripts/patches/lib/minified-js.js");
+const { escapeRegExp, findMatchingBrace } = require("../../scripts/patches/lib/minified-js.js");
 
 const STORAGE_KEY = "hydex-show-chatgpt-in-codex-sidebar";
 const PREFERENCE = "hydexShowChatGptInSidebar";
@@ -43,10 +43,10 @@ function patchPreferences(source) {
   const anchor = requireOne(source, /sidebar-recent-chat-source:/g, "Recents preference");
   return patchFactory(source, anchor.index, "Recents preference", (body, factory) => {
     const [, exportsName, requireName] = factory.params;
-    const store = requireOne(body, new RegExp(String.raw`\(0,(${ID})\.m3\)\("sidebar-show-scheduled-runs",!0\)`, "g"), "persisted sidebar settings store")[1];
+    const store = requireOne(body, new RegExp(String.raw`(?<callee>\(0,${ID}\.m3\)|${ID}\.m)\("sidebar-show-scheduled-runs",!0\)`, "g"), "persisted sidebar settings store").groups.callee;
     const defaults = requireOne(body, new RegExp(String.raw`let ${ID}=\[\{source:"chatgpt",icon:`, "g"), "chat-source menu definitions");
     body = surround(body, defaults,
-      `const ${PREFERENCE}=(0,${store}.m3)(${JSON.stringify(STORAGE_KEY)},false);` +
+      `const ${PREFERENCE}=${store}(${JSON.stringify(STORAGE_KEY)},false);` +
       `function ${RESTRICTED}(mode,get){return mode==="codex"&&get(${PREFERENCE})!==true}`);
     const exportsStart = requireOne(body, new RegExp(escapeRegExp(`${requireName}.d(${exportsName},{},{`), "g"), "Recents exports");
     body = surround(body, exportsStart, "", `${PREFERENCE}:${PREFERENCE},${RESTRICTED}:${RESTRICTED},`);
@@ -61,8 +61,11 @@ function patchPreferences(source) {
     const flags = requireOne(body, new RegExp(String.raw`chatgpt:"all"===${ID}\|\|"chatgpt"===${ID},codex:"all"===${ID}\|\|"codex"===${ID}`, "g"), "Recents source flags");
     body = surround(body, flags, `hydexCodexOnly:${restricted},`);
 
-    const checkboxes = requireOne(body, new RegExp(String.raw`if\(null==(?<filters>${ID})\)return\[\];let ${ID}=\[\];for\(let\{source:${ID},icon:${ID},message:${ID}\}of ${ID}\)`, "g"), "Recents source checkboxes");
-    return surround(body, checkboxes, `if(${checkboxes.groups.filters}?.hydexCodexOnly)return[];`);
+    const checkboxes = requireOne(body, new RegExp(String.raw`if\(null==(?<filters>${ID})\)return\[\];let ${ID}=\[\];for\(let\{source:${ID},icon:${ID},message:${ID}\}of (?:(?<choices>${ID})|\(\k<filters>\.hydexCodexOnly\?\[\]:${ID}\))\)`, "g"), "Recents source checkboxes");
+    const {filters,choices} = checkboxes.groups;
+    if (!choices) return body;
+    const filtered = checkboxes[0].replace(`of ${choices})`, `of (${filters}.hydexCodexOnly?[]:${choices}))`);
+    return body.slice(0,checkboxes.index)+filtered+body.slice(checkboxes.index+checkboxes[0].length);
   });
 }
 
@@ -90,7 +93,8 @@ function patchSidebarSources(source, preferenceModule) {
     const links = new RegExp(String.raw`\("all"===${selectedSource}\|\|"codex"===${mode}\)&&${ID}\.localThreadsAllowed(?=\?)`, "g");
     body = surround(body, requireOne(body, links, "linked project selection"), `!${restricted}&&`);
 
-    const projects = new RegExp(String.raw`"codex"!==${selectedSource}\|\|${separate}&&${ID}&&\(0,${MEMBER}\)\(${mode}\)&&null!=${get}\(${MEMBER}\)`, "g");
+    const eligibility = String.raw`(?:\(0,${MEMBER}\)\(${mode}\)|${get}\(${MEMBER},${mode}\))`;
+    const projects = new RegExp(String.raw`"codex"!==${selectedSource}\|\|${separate}&&${ID}&&${eligibility}&&null!=${get}\(${MEMBER}\)`, "g");
     body = surround(body, requireOne(body, projects, "ChatGPT project eligibility"), `!${restricted}&&(`, ")");
 
     // Some callers request all project groups. Keep the visibility preference
@@ -99,9 +103,14 @@ function patchSidebarSources(source, preferenceModule) {
       new RegExp(String.raw`\(\{sidebarMode:(?<mode>${ID}),mode:${ID},includeAllProjects:(?<all>${ID})=!1,chatGptSource:${ID},recentChatFilters:${ID}\},\{get:(?<get>${ID})\}\)=>\{let\{source:${ID},mode:${ID},conversationFilter:${ID},workVisibility:${ID},loadHistory:${ID},includeChatGptProjects:(?<include>${ID}),`, "g"),
       "project projection");
     const { all, include } = projection.groups;
-    const visible = new RegExp(String.raw`(?<![\w$.])${include}\|\|${all}(?![\w$])`, "g");
+    const visible = new RegExp(String.raw`(?<![\w$.])(?:${include}\|\|${all}|${all}\|\|${include})(?![\w$])`, "g");
     const restrictProjection = `${restriction}(${projection.groups.mode},${projection.groups.get})`;
-    return surround(body, requireOne(body, visible, "all-projects override"), `!${restrictProjection}&&(`, ")");
+    const projectionStart = projection.index + projection[0].indexOf("=>{") + 2;
+    const projectionEnd = findMatchingBrace(body,projectionStart);
+    if (projectionEnd < 0) throw Error("Hydex sidebar: project projection body missing");
+    const projectionBody = body.slice(projectionStart,projectionEnd+1);
+    const projected = surround(projectionBody, requireOne(projectionBody, visible, "all-projects override"), `!${restrictProjection}&&(`, ")");
+    return body.slice(0,projectionStart)+projected+body.slice(projectionEnd+1);
   }).source;
 }
 
@@ -111,12 +120,15 @@ function patchSettings(source, preferenceModule) {
   const { requireName, state, row, toggle, jsx, intlHook, ownerStart, renderEnds } = contract;
   const message = (suffix, text) =>
     `intl.formatMessage({id:"settings.general.hydexSidebar.${suffix}",defaultMessage:${JSON.stringify(text)}})`;
+  const scope = state.scope ? `${state.scope}(${state.root})` : `(0,${state.hooks}.gh)(${state.root})`;
+  const read = state.read ? `${state.read}(preference)` : `(0,${state.hooks}.Ul)(preference)`;
+  const write = state.write ? `${state.write}(scope,preference,value===true)` : "scope.set(preference,value===true)";
   const component =
     `function ${SETTING}(){const preference=${requireName}(${JSON.stringify(preferenceModule)}).${PREFERENCE},` +
-    `scope=(0,${state.hooks}.gh)(${state.root}),enabled=(0,${state.hooks}.Ul)(preference)===true,intl=${intlHook}(),` +
+    `scope=${scope},enabled=${read}===true,intl=${intlHook}(),` +
     `label=${message("label", LABEL)},description=${message("description", "Include ChatGPT conversations and projects in the Hydex sidebar.")};` +
     `return(0,${jsx}.jsx)(${row},{entry:{id:"general-hydex-sidebar",title:{localizedText:label}},anchored:false,description,` +
-    `control:(0,${jsx}.jsx)(${toggle},{checked:enabled,onChange:value=>scope.set(preference,value===true),ariaLabel:label})})}`;
+    `control:(0,${jsx}.jsx)(${toggle},{checked:enabled,onChange:value=>${write},ariaLabel:label})})}`;
   const render = `,(0,${jsx}.jsx)(${SETTING},{})`;
   // Other feature rows already use the slots before the native menu-bar row.
   const edits = [

@@ -1187,6 +1187,18 @@ test("selected Hydex wordmark matching stays within its own product-mode branch"
   assert.match(patched,/ChatGptWordmark/);
 });
 
+test("the signed shared wordmark retains its native non-Codex branch on reapply", () => {
+  const source = 'function wordmark(mode){let settings={mode:mode,ready:!0},codex={label:labels.codex,Wordmark:CodexWordmark,description:labels.codexDescription},table={work:work,codex:codex};let modes=table,{label:title,Wordmark:glyph}=modes[mode],size="h-[1em]",cls="w-auto overflow-visible";return (0,jsx.jsx)(glyph,{"aria-hidden":"true",className:cls,"data-no-autosize":!0})}';
+  const patched = applyPatchTwice(applyHydexProductModeSelectedLabelPatch,source);
+  assert.equal(matchesHydexProductModeSelectedLabelContract(patched),true);
+  const render = vm.runInNewContext(patched+";wordmark",{
+    labels:{},CodexWordmark:"native-codex",work:{Wordmark:"native-work"},
+    jsx:{jsx:(type,props)=>({type,props})},
+  });
+  assert.equal(render("codex").props.children,"Hydex");
+  assert.equal(render("work").type,"native-work");
+});
+
 test("legacy partial controls are rejected by the Full UI contract", () => {
   const composer=applyHydexComposerControlPatch(localComposerFixture()).replaceAll("force_full","legacy_full");
   assert.equal(matchesHydexComposerContract(composer),false);
@@ -1621,4 +1633,31 @@ test("the joined quota list removes only local usage limits in Full", () => {
   assert.equal(run("remote", "local"), "policy-blocked,reserve-limit,usage-limit");
   assert.equal(run("local", "cloud"), "policy-blocked,reserve-limit,usage-limit");
   assert.equal(run("local", "new", true), "policy-blocked,reserve-limit,usage-limit");
+});
+
+test("the current named picker retains the native return and captures the next-turn setter", () => {
+  const current = [
+    'function modelSelection(e){let{conversationId:id,cwdOverride:cwd,hostId:host}=e,',
+    '{modelSettings:settings,setDefaultModelAndReasoningEffort:defaults,setModelAndReasoningEffort:setModel}=scopeModel.a(id);',
+    'let select=()=>{};return{modelSettings:settings,setDefaultModelAndReasoningEffort:defaults,setModelAndReasoningEffort:setModel,selectComposerModelAndReasoningEffort:select}}',
+    'function picker({serviceTierDefaults:tier,conversationId:id,hasThreadResumeFailed:failed=!1,hideLabel:hide,fitLabel:fit=!1,leadingAccessory:leading,home:home,surfacePlacement:placement,permissionsCwdOverride:cwd,permissionsHostId:host}){',
+    'let [selected]=(0,React.useState)(null),selection=wrapper.o({conversationId:id,cwdOverride:cwd,hostId:host}),',
+    '{modelSettings:settings,selectComposerModelAndReasoningEffort:select,setDefaultModelAndReasoningEffort:defaults}=selection;',
+    'let label="composer.intelligenceDropdown.tooltip",menu=(0,jsx.jsx)(Menu,{label});',
+    'return fit&&!hide?(0,jsx.jsx)(Components.Frame,{className:"native",label:label,leading:leading,children:menu}):menu}',
+  ].join("");
+  const patched = applyPatchTwice(applyHydexComposerControlPatch, current);
+  new vm.Script(patched);
+  assert.ok(patched.includes(NEXT_TURN_MARKER));
+  assert.ok(patched.includes("codexLinuxHydexOffloadModelControl"));
+  assert.equal(applyHydexComposerControlPatch(current.replace("):menu}", "):other}")).includes(CONTROL_MARKER), false);
+});
+
+test("the signed submit gate without a quota slot preserves provider and policy checks", () => {
+  const current = 'function composer(e){let scope=e.scope; (0,React.useRef)(null);let lane="local"===scope.value.kind&&!scope.value.cloudThreadPrototype;let callerDisabled=e.caller,providerUnavailable=e.provider,policyBlocked=e.policy,caller=callerDisabled&&"caller-disabled",provider=providerUnavailable&&"provider-blocked",policy=policyBlocked&&"policy-violation",history=null,busy=null,mode=null;let list=[caller,!1,provider,policy,history,busy,mode].filter(Boolean);let reasons=list.join(",");return{submitDisabledReasons:reasons,isNativeWork:!0,queuedFollowUpSubmission:null,lane}}';
+  const patched = applyPatchTwice(applyHydexFullLocalSubmitGatePatch, current);
+  const render = vm.runInNewContext(patched + ";composer", {React:{useRef() {}}});
+  const result = render({scope:{value:{kind:"local"}},provider:true,policy:true});
+  assert.equal(result.submitDisabledReasons, "provider-blocked,policy-violation");
+  assert.equal(matchesHydexFullLocalSubmitGateContract(current.replace(",provider,policy,", ",history,policy,")), false);
 });

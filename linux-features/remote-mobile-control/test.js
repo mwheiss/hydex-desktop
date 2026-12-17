@@ -1268,8 +1268,15 @@ test("device keys always use the native provider and default protection policy",
   const source = fs.readFileSync(file, "utf8");
   assert.deepEqual(validateNativeDeviceKeyProvider(app), { matched: true, changed: false });
   assert.equal(fs.readFileSync(file, "utf8"), source);
+  const direct = source.replace("(0,tY.b)({resourcesPath:null})",
+    "tY.b({isPackaged:electron.app.isPackaged,env:process.env,resourcesPath:process.resourcesPath})");
+  assert.notEqual(direct,source);
+  fs.writeFileSync(file,direct);
+  assert.deepEqual(validateNativeDeviceKeyProvider(app),{matched:true,changed:false});
+  assert.equal(fs.readFileSync(file,"utf8"),direct);
   for (const invalid of [
     source.replace("hardware_only", "other"),
+    direct.replace("resourcesPath:process.resourcesPath", "resourcesPath:untrustedPath"),
     source.replace("remote-control-device-key.node", "other.node"),
     source.replace("this.remoteControlDeviceKeyClient=new", "this.remoteControlDeviceKeyClient=other||new"),
     source + ";const codexLinuxRemoteControlDeviceKeyAddon={};",
