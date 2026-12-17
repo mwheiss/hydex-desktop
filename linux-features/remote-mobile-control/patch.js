@@ -131,7 +131,9 @@ function validateNativeDeviceKeyProvider(extractedDir) {
     throw new PatchIntegrityError("Native device-key loading and signing must share the upstream provider");
   }
   const providerClass = escapeRegExp(providers[0].groups.providerClass);
-  const constructor = new RegExp(String.raw`this\.remoteControlDeviceKeyClient=new ${providerClass}\(\(0,${DEVICE_KEY_IDENT}\.${DEVICE_KEY_IDENT}\)\(\{[^{};]{1,300}\}\)\),this\.executionHostRegistry`, "gu");
+  const indirectConfig = String.raw`\(0,${DEVICE_KEY_IDENT}\.${DEVICE_KEY_IDENT}\)\(\{[^{};]{1,300}\}\)`;
+  const directConfig = String.raw`${DEVICE_KEY_IDENT}\.${DEVICE_KEY_IDENT}\(\{isPackaged:${DEVICE_KEY_IDENT}\.app\.isPackaged,env:process\.env,resourcesPath:process\.resourcesPath\}\)`;
+  const constructor = new RegExp(String.raw`this\.remoteControlDeviceKeyClient=new ${providerClass}\((?:${indirectConfig}|${directConfig})\),this\.executionHostRegistry`, "gu");
   if ([...source.matchAll(constructor)].length !== 1) {
     throw new PatchIntegrityError("Native device-key enrollment must use the signed constructor");
   }

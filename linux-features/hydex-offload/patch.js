@@ -46,7 +46,7 @@ function localScopeNames(source) {
 
 function nextTurnUpdaterMatches(source) {
   const hook = new RegExp(`\\{modelSettings:(${IDENT}),setDefaultModelAndReasoningEffort:(${IDENT}),setModelAndReasoningEffort:(${IDENT})` +
-    `(?:,setModelAndReasoningEffortForNextTurn:(${IDENT})\\}=|\\}=\\(0,${IDENT}\\.aU\\)\\((${IDENT})\\))`, "g");
+    `(?:,setModelAndReasoningEffortForNextTurn:(${IDENT})\\}=|\\}=(?:\\(0,${IDENT}\\.${IDENT}\\)|${IDENT}\\.${IDENT})\\((${IDENT})\\))`, "g");
   return [...source.matchAll(hook)].flatMap(match => {
     const owner = enclosingFunction(source, match.index);
     if (!owner) return [];
@@ -91,7 +91,7 @@ function patchMatchingAssets(extractedDir, candidate, patch, description) {
 
 function applyHydexNextTurnUpdaterAssets(extractedDir) {
   return patchMatchingAssets(extractedDir,source=>source.includes(NEXT_TURN_MARKER)||/\{modelSettings:[\w$]+,setDefaultModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffortForNextTurn:[\w$]+\}=/.test(source)||
-    source.includes("selectComposerModelAndReasoningEffort:") && /\{modelSettings:[\w$]+,setDefaultModelAndReasoningEffort:[\w$]+,setModelAndReasoningEffort:[\w$]+\}=\(0,[\w$]+\.aU\)\([\w$]+\)/.test(source),source=>{
+    source.includes("selectComposerModelAndReasoningEffort:") && nextTurnUpdaterMatches(source).length>0,source=>{
     if(!matchesHydexNextTurnUpdaterContract(source)) throw Error("Ambiguous next-turn updater owner");
     return applyHydexNextTurnUpdaterPatch(source);
   },"model selection next-turn updater");
@@ -178,7 +178,12 @@ function productModeSelectedLabelMatches(source) {
     if (tables.length !== 1 || !prefix.includes(`mode:${tables[0].groups.mode},`)) continue;
     tableSlots.push({original:glyph[0], jsxAlias:glyph.groups.jsx, index:glyph.index, mode:tables[0].groups.mode});
   }
-  return [...legacy, ...current, ...tableSlots];
+  return [...legacy, ...current, ...tableSlots].filter(({index,jsxAlias,mode})=>{
+    if (!mode) return true;
+    // The non-Codex branch still renders the signed native wordmark.
+    const guarded = mode + '==="codex"?' + selectedWordmarkLabel(jsxAlias) + ":";
+    return source.slice(index-guarded.length,index)!==guarded;
+  });
 }
 
 function productModeSelectedLabelContract(source) {
@@ -191,6 +196,12 @@ function productModeSelectedLabelContract(source) {
 function matchesHydexProductModeSelectedLabelContract(source) {
   const { original, patched } = productModeSelectedLabelContract(source);
   return (original === 1 && patched === 0) || (original === 0 && patched === 1);
+}
+
+function selectedWordmarkLabel(jsxAlias) {
+  return `(0,${jsxAlias}.jsx)(\`span\`,{"aria-hidden":\`true\`,` +
+    `className:\`font-openai-sans\`,children:\`Hydex\`})` +
+    `/*${PRODUCT_MODE_SELECTED_LABEL_MARKER}*/`;
 }
 
 function applyHydexProductModeSelectedLabelPatch(source) {
@@ -206,10 +217,7 @@ function applyHydexProductModeSelectedLabelPatch(source) {
   }
 
   const [{ original, jsxAlias, index: originalIndex, mode }] = matches;
-  const label =
-    `(0,${jsxAlias}.jsx)(\`span\`,{"aria-hidden":\`true\`,` +
-    `className:\`font-openai-sans\`,children:\`Hydex\`})` +
-    `/*${PRODUCT_MODE_SELECTED_LABEL_MARKER}*/`;
+  const label = selectedWordmarkLabel(jsxAlias);
   const replacement = mode ? mode + '==="codex"?' + label + ":" + original : label;
   return source.slice(0, originalIndex) +
     replacement +
@@ -319,17 +327,24 @@ function composerSignaturePattern() {
 }
 
 function composerContractMatches(source) {
-  return [...source.matchAll(composerSignaturePattern())].flatMap(match=>{
-    const props=match[5].split(",").map(item=>item.split(":"));
+  const direct = new RegExp(String.raw`function (${IDENT})\(\{(serviceTierDefaults:[^{}]+)\}\)\{`, "g");
+  const signatures = [
+    ...[...source.matchAll(composerSignaturePattern())].map(match=>({match, direct:false, bindings:match[5]})),
+    ...[...source.matchAll(direct)].map(match=>({match, direct:true, bindings:match[2]})),
+  ];
+  return signatures.flatMap(({match, direct, bindings})=>{
+    const props=bindings.split(",").map(item=>item.split(":"));
     const allowed=new Set(["serviceTierDefaults","allowAeonDraftModelSelection","conversationId","hasThreadResumeFailed","hideLabel","fitLabel","leadingAccessory","home","isCodexHome","surfacePlacement","permissionsCwdOverride","permissionsHostId"]);
-    if (props.some(parts=>parts.length!==2 || !allowed.has(parts[0]) || !new RegExp(`^${IDENT}$`).test(parts[1])) || new Set(props.map(p=>p[0])).size!==props.length) return [];
-    const values=Object.fromEntries(props);
+    const bindingPattern = new RegExp(`^(${IDENT})(?:=![01])?$`);
+    if (props.some(parts=>parts.length!==2 || !allowed.has(parts[0]) || !bindingPattern.test(parts[1])) || new Set(props.map(p=>p[0])).size!==props.length) return [];
+    const values=Object.fromEntries(props.map(([name,binding])=>[name,binding.match(bindingPattern)[1]]));
     if (!(values.serviceTierDefaults||values.allowAeonDraftModelSelection) || !["conversationId","hideLabel","permissionsCwdOverride","permissionsHostId"].every(key=>values[key])) return [];
-    const end=findMatchingBrace(source,source.indexOf("{",match.index));
+    const open = direct ? match.index + match[0].length - 1 : source.indexOf("{",match.index);
+    const end=findMatchingBrace(source,open);
     if (end<0 || end-match.index>80_000) return [];
     const region=source.slice(match.index,end+1);
     if (!region.includes("composer.intelligenceDropdown.tooltip") || !region.includes("selectComposerModelAndReasoningEffort")) return [];
-    return [{index:match.index,end:end+1,region,props:values,named:match[1]!=null}];
+    return [{index:match.index,end:end+1,region,props:values,named:match[1]!=null,direct}];
   });
 }
 
@@ -361,10 +376,19 @@ function applyHydexComposerControlPatch(source) {
   const reactAlias=uniqueAlias(region,"useState");
   const aliases=[...new Set([...region.matchAll(new RegExp(`\\(0,(${IDENT})\\.(?:jsx|jsxs)\\)\\(`,"g"))].map(m=>m[1]))];
   const jsxAlias=aliases.length===1?aliases[0]:null;
-  const selection=region.match(new RegExp(`let (${IDENT})=(?:\\(0,${IDENT}\\.${IDENT}\\)|${IDENT})\\(${IDENT}\\),\\{modelSettings:(${IDENT}),selectComposerModelAndReasoningEffort:${IDENT},setDefaultModelAndReasoningEffort:${IDENT}(?:,setModelAndReasoningEffort:${IDENT})?\\}=\\1`));
-  const tail=region.match(new RegExp(`,(${IDENT})\\}$`));
-  if (!reactAlias || !jsxAlias || !selection || !tail || !new RegExp(`${tail?.[1]}=(?:[^,;{}?]{1,80}\\?)?\\(0,${jsxAlias}\\.(?:jsx|jsxs)\\)\\(`).test(region)) {warn("Could not resolve local model picker symbols","Hydex offload composer control patch");return originalSource;}
-  const conversationVar=signature.props.conversationId,hostVar=signature.props.permissionsHostId,modelSelectionVar=selection[1],modelSettingsVar=selection[2],resultVar=tail[1],originalTail=tail[0];
+  const {conversationId:conversationVar,permissionsHostId:hostVar,permissionsCwdOverride:cwdVar}=signature.props;
+  const selector = String.raw`,\{modelSettings:(${IDENT}),selectComposerModelAndReasoningEffort:${IDENT},setDefaultModelAndReasoningEffort:${IDENT}(?:,setModelAndReasoningEffort:${IDENT})?\}=\1`;
+  const selectPattern = signature.direct
+    ? String.raw`[,;](${IDENT})=${IDENT}\.${IDENT}\(\{conversationId:${escapeRegExp(conversationVar)},cwdOverride:${escapeRegExp(cwdVar)},hostId:${escapeRegExp(hostVar)}\}\)`
+    : String.raw`let (${IDENT})=(?:\(0,${IDENT}\.${IDENT}\)|${IDENT})\(${IDENT}\)`;
+  const selections=[...region.matchAll(new RegExp(selectPattern+selector,"g"))];
+  const tail=signature.direct
+    ? region.match(new RegExp(String.raw`;return (?<render>${IDENT}&&!${IDENT}\?\(0,${jsxAlias}\.jsx\)\(${IDENT}\.${IDENT},\{className:"[^"]+",label:${IDENT},leading:${IDENT},children:(?<menu>${IDENT})\}\):\k<menu>)\}$`))
+    : region.match(new RegExp(`,(${IDENT})\\}$`));
+  const menuVar=tail?.groups?.menu??tail?.[1];
+  if (!reactAlias || !jsxAlias || selections.length!==1 || !tail || !new RegExp(`${menuVar}=(?:[^,;{}?]{1,80}\\?)?\\(0,${jsxAlias}\\.(?:jsx|jsxs)\\)\\(`).test(region)) {warn("Could not resolve local model picker symbols","Hydex offload composer control patch");return originalSource;}
+  const [,modelSelectionVar,modelSettingsVar]=selections[0];
+  const resultVar=tail.groups?.render??menuVar,originalTail=tail[0];
   const helper =
     `/*${CONTROL_MARKER}*/` +
     `function codexLinuxHydexOffloadRead(){try{let e=localStorage.getItem(\`hydex.offloadOverride\`);` +
@@ -421,7 +445,7 @@ function applyHydexComposerControlPatch(source) {
     `${modelSettingsVar}.model,${modelSettingsVar}.reasoningEffort,` +
     `{threadSettings:{modelOffloadOverride:e}})`;
   const replacementTail =
-    `,(0,${jsxAlias}.jsxs)(\`span\`,{className:\`inline-flex min-w-0 items-center gap-1\`,` +
+    `${signature.direct ? ";return " : ","}(0,${jsxAlias}.jsxs)(\`span\`,{className:\`inline-flex min-w-0 items-center gap-1\`,` +
     `children:[${resultVar},${hostVar}==null||${hostVar}===\`local\`?` +
     `(0,${jsxAlias}.jsx)(${CONTROL_MARKER},{onApply:${onApply}}):null,` +
     `${hostVar}==null||${hostVar}===\`local\`?(0,${jsxAlias}.jsx)(${MODEL_CONTROL},{}):null]})}`;
@@ -459,7 +483,7 @@ function fullLocalCreditGateMatches(source) {
     if (scopes.length === 1 && host && react) {
       return [{...owner,result:match[1],tail:`,${match[1]}}`,scope:scopes[0],host:host[1]||host[2],react}];
     }
-    const normalized = [...owner.region.matchAll(new RegExp(String.raw`\{hostId:(?<hostInput>${IDENT}),selectedModel:(?<model>${IDENT})\}=${IDENT},(?<host>${IDENT})=void 0===\k<hostInput>\?"local":\k<hostInput>,(?<scope>${IDENT})=\(0,${IDENT}\.gh\)\(${IDENT}\.(?<scopeField>PR|u)\)`,"g"))];
+    const normalized = [...owner.region.matchAll(new RegExp(String.raw`\{hostId:(?<hostInput>${IDENT}),selectedModel:(?<model>${IDENT})\}=${IDENT},(?<host>${IDENT})=void 0===\k<hostInput>\?"local":\k<hostInput>,(?<scope>${IDENT})=(?:\(0,${IDENT}\.gh\)|${IDENT}\.g)\(${IDENT}\.(?<scopeField>PR|u)\)`,"g"))];
     if (normalized.length !== 1 || !owner.region.includes('"local"===' + normalized[0].groups.host + '&&')) return [];
     const parent = enclosingFunction(source, owner.start - 1, 240_000);
     const {scope, host: normalizedHost, scopeField} = normalized[0].groups;
@@ -532,6 +556,15 @@ function fullLocalJoinedSubmitMatches(source) {
     const listPattern = new RegExp(String.raw`(?<![\w$])${escapeRegExp(list)}=\[(?:(?:${IDENT}|!1),){1,32}(?<usage>${IDENT})\]\.filter\(Boolean\)`, "g");
     const listOwners = [...region.matchAll(listPattern)];
     if (listOwners.length !== 1) return [];
+    // Current signed composers have a literal false in the former quota slot.
+    // Verify that independent provider and policy gates still feed the list.
+    const nativeList = [...region.matchAll(new RegExp(String.raw`(?<![\w$])${escapeRegExp(list)}=\[(?<caller>${IDENT}),!1,(?<reasons>(?:${IDENT},){4,24}${IDENT})\]\.filter\(Boolean\)`, "g"))];
+    if (nativeList.length === 1 &&
+        new RegExp(String.raw`(?<![\w$])${nativeList[0].groups.caller}=${IDENT}&&"caller-disabled"`).test(region) &&
+        ["provider-blocked","policy-violation"].every(reason=>nativeList[0].groups.reasons.split(",").some(binding=>
+          new RegExp(String.raw`(?<![\w$])${binding}=${IDENT}&&"${reason}"`).test(region)))) {
+      return [{...owner, joined: match[0], nativeQuotaRemoved:true}];
+    }
     const host = joinedUsageHost(region, listOwners[0].groups.usage);
     if (!host) return [];
     return [{...owner, joined: match[0], list, result, host, scope:scopes[0], react}];
@@ -570,6 +603,10 @@ function applyHydexFullLocalSubmitGatePatch(source) {
     return source;
   }
   const match = matches[0];
+  if (match.nativeQuotaRemoved) {
+    const region = match.region.replace(match.joined, `/*${FULL_LOCAL_SUBMIT_MARKER}*/${match.joined}`);
+    return source.slice(0,match.start)+region+source.slice(match.end);
+  }
   const local = `hydexFullLocal&&${match.host}===\`local\`&&` +
     `(${match.scope}.value.kind===\`local\`||${match.scope}.value.kind===\`new\`&&${match.scope}.value.cloudThreadPrototype!==!0)`;
   let region = match.joined

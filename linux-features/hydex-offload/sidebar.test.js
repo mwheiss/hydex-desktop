@@ -34,7 +34,7 @@ function loadRenderer(sources, stored, unified = true) {
     set(state, value) { stored.set(state.key, value); },
   };
   const imports = {
-    store: { m3: atom, Kn: (key, initial) => mode => scope.get(atom(key(mode), initial)) },
+    store: { m3: atom, m: atom, Kn: (key, initial) => mode => scope.get(atom(key(mode), initial)) },
     derive: { selector: fn => (argument, context) => fn(argument, context) },
     flags: { mm: atom("feature-state", "enabled") },
     access: {
@@ -52,8 +52,11 @@ function loadRenderer(sources, stored, unified = true) {
     jsx: { jsx: (type, props) => ({ type, props }) },
     react: {},
     platform: {},
-    settings: {},
-    hooks: { gh: () => scope, Ul: state => scope.get(state) },
+    settings: {
+      read: state => scope.get(state),
+      write: (owner, state, value) => { owner.set(state, value); return Promise.resolve(); },
+    },
+    hooks: { gh: () => scope, g: () => scope, Ul: state => scope.get(state) },
     root: { u: {} },
     ui: { Row: "settings-row", Switch: "switch" },
     strings: { useIntl: () => ({ formatMessage: message => message.defaultMessage }) },
@@ -143,10 +146,33 @@ test("settings drift or a partial patch leaves all assets unchanged", () => {
     fs.writeFileSync(settings, settingsSource);
     applySidebarPatch(extracted);
     const partial = fs.readFileSync(sidebar, "utf8").replace(
-      'if(filters?.hydexCodexOnly)return[];', "",
+      'of (filters.hydexCodexOnly?[]:menu))', 'of menu)',
     );
     fs.writeFileSync(sidebar, partial);
     assert.throws(() => applySidebarPatch(extracted), /incomplete or invalid patch/);
     assert.equal(fs.readFileSync(sidebar, "utf8"), partial);
+  });
+});
+
+test("the signed sidebar uses direct persisted settings while retaining other Recents filters", () => {
+  withFixtures((extracted,sidebar,settings) => {
+    const currentSidebar = sidebarSource.replace("(0,store.m3)", "store.m")
+      .replace("(0,projects.allowed)(mode)", "read(projects.allowed,mode)")
+      .replace("return items}", 'items.push({id:"other-files"});return items}');
+    const currentSettings = settingsSource.replace("(0,hooks.gh)(root.u)", "hooks.g(root.u)")
+      .replace("(0,strings.useIntl)()", "strings.useIntl()")
+      .replace("(0,platform.usePlatform)()", "platform.usePlatform()")
+      .replace("(0,settings.read)(keys.general.macMenuBarEnabled)", "settings.read(keys.general.macMenuBarEnabled)")
+      .replace("scope.set(keys.general.macMenuBarEnabled,value)", "settings.write(scope,keys.general.macMenuBarEnabled,value).catch(()=>{})");
+    fs.writeFileSync(sidebar,currentSidebar);
+    fs.writeFileSync(settings,currentSettings);
+    assert.deepEqual(applySidebarPatch(extracted),{changed:true});
+    assert.deepEqual(applySidebarPatch(extracted),{changed:false});
+    const stored = new Map();
+    const app = loadRenderer([sidebar,settings].map(file=>fs.readFileSync(file,"utf8")),stored);
+    assert.deepEqual(Array.from(app.menu("codex"),item=>item.id),["other-files"]);
+    app.row().props.control.props.onChange(true);
+    assert.equal(stored.get(STORAGE_KEY),true);
+    assert.equal(app.row("ChatGeneral").props.control.props.checked,true);
   });
 });

@@ -4,7 +4,7 @@ const { findMatchingBrace, escapeRegExp } = require("./minified-js.js");
 
 const ID = "[A-Za-z_$][\\w$]*";
 const MEMBER = `${ID}(?:\\.${ID})*`;
-const CALLEE = `(?:\\(0,${ID}\\.${ID}\\)|${ID})`;
+const CALLEE = `(?:\\(0,${ID}\\.${ID}\\)|${ID}(?:\\.${ID})?)`;
 const unique = (source, pattern) => {
   const matches = [...source.matchAll(pattern)];
   return matches.length === 1 ? matches[0] : null;
@@ -71,9 +71,20 @@ function settingsContract(source) {
   const renderMatches = [...factoryText.matchAll(new RegExp(`\\(0,${escapeRegExp(row[1])}\\.jsx\\)\\(${escapeRegExp(owner[1])},\\{appName:(?:${MEMBER}|"[^"\\\\]*")\\}\\)`, "g"))];
   if (renderMatches.length === 0) return null;
   const scope = unique(body, new RegExp(String.raw`\(0,(${ID})\.gh\)\((${MEMBER})\)`, "g"));
-  const state = scope && factoryImport(factoryText, requireName, scope[1]) &&
+  let state = scope && factoryImport(factoryText, requireName, scope[1]) &&
     factoryImport(factoryText, requireName, scope[2].split(".")[0])
     ? { hooks: scope[1], root: scope[2] } : null;
+  if (!state) {
+    const directScope = unique(body, new RegExp(String.raw`(?<![\w$.])(?<value>${ID})=(?<hook>${ID}\.${ID})\((?<root>${ID}\.${ID})\)`, "g"));
+    const directRead = owner[6].match(new RegExp(String.raw`^(?<module>${ID})\.${ID}$`));
+    if (directScope && directRead) {
+      const {value,hook,root} = directScope.groups;
+      const setter = unique(body, new RegExp(String.raw`(?<write>${directRead.groups.module}\.${ID})\(${value},${escapeRegExp(owner[7])}\.macMenuBarEnabled,${ID}\)\.catch\(`, "g"));
+      if (setter && [hook,root,owner[6]].every(member=>factoryImport(factoryText,requireName,member.split(".")[0]))) {
+        state = {scope:hook, root, read:owner[6], write:setter.groups.write};
+      }
+    }
+  }
   return {
     requireName, state,
     row: row[2], toggle: toggle[1], react: [...reactModules.values()][0], platformHook: owner[4], jsx: row[1],
