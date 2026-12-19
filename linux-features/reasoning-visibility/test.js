@@ -253,14 +253,29 @@ function settingsFixture() {
 }
 
 test("settings contract accepts the indirect hook call form with the same aliases", () => {
-  const direct = settingsContract(settingsFixture());
-  const indirect = settingsContract(settingsFixture().replace("h=b.A(),{platform:p}=ed.V(),v=F.iK(", "h=(0,b.A)(),{platform:p}=(0,ed.V)(),v=(0,F.iK)("));
+  const directSource = settingsFixture();
+  const indirectSource = directSource.replace(
+    "h=b.A(),{platform:p}=ed.V(),v=F.iK(",
+    "h=(0,b.A)(),{platform:p}=(0,ed.V)(),v=(0,F.iK)(",
+  );
+  const direct = settingsContract(directSource);
+  const indirect = settingsContract(indirectSource);
   assert.equal(direct.platformHook, "ed.V");
   assert.equal(direct.intlHook, "b.A");
   assert.equal(indirect.platformHook, "(0,ed.V)");
   assert.equal(indirect.intlHook, "(0,b.A)");
-  assert.deepEqual({ ...indirect, platformHook: null, intlHook: null, ownerEnd: null, renders: null },
-    { ...direct, platformHook: null, intlHook: null, ownerEnd: null, renders: null });
+  const insertedLength = indirectSource.length - directSource.length;
+  assert.deepEqual(
+    {
+      ...indirect,
+      platformHook: null,
+      intlHook: null,
+      ownerEnd: null,
+      renders: null,
+      renderEnds: indirect.renderEnds.map((offset) => offset - insertedLength),
+    },
+    { ...direct, platformHook: null, intlHook: null, ownerEnd: null, renders: null },
+  );
 });
 
 test("settings contract rejects the retired label-based row", () => {

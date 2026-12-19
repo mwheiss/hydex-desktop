@@ -1121,7 +1121,7 @@ test("launcher replaces only matching retired Browser and Chrome plugin caches",
 
 test("launcher trims only oversized legacy launcher logs to their recent tail", (t) => {
   const root = createApp(t);
-  const cacheDir = path.join(root, "cache", "codex-desktop");
+  const cacheDir = path.join(root, "cache", "hydex-desktop");
   const outsideDir = path.join(root, "outside");
   fs.mkdirSync(cacheDir, { recursive: true });
   fs.mkdirSync(outsideDir, { recursive: true });
@@ -1147,7 +1147,7 @@ test("launcher trims only oversized legacy launcher logs to their recent tail", 
   writeSparseLog(linkTarget, "link target\n");
   fs.symlinkSync(linkTarget, path.join(cacheDir, "launcher-link.log"));
   const smallRoot = createApp(t);
-  const smallCacheDir = path.join(smallRoot, "cache", "codex-desktop");
+  const smallCacheDir = path.join(smallRoot, "cache", "hydex-desktop");
   fs.mkdirSync(smallCacheDir, { recursive: true });
   const smallLog = path.join(smallCacheDir, "launcher.log");
   const smallContent = "recent diagnostics\n".repeat(1024);

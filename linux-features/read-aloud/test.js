@@ -193,7 +193,7 @@ test("main route answers read aloud requests from the per-window HTTP fetch serv
     const cancelled = await service.fetch("r8", { url: "vscode://codex/linux-read-aloud", method: "POST", body: "{}" }, aborted.signal);
     assert.deepEqual([cancelled.responseType, cancelled.status], ["error", 499]);
     assert.deepEqual(
-      JSON.parse(fs.readFileSync(path.join(root, "config", "codex-desktop", "settings.json"), "utf8")),
+      JSON.parse(fs.readFileSync(path.join(root, "config", "hydex-desktop", "settings.json"), "utf8")),
       { "codex-linux-read-aloud-enabled": true, "codex-linux-read-aloud-kokoro-speed": 1.4 },
     );
 
