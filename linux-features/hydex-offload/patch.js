@@ -16,6 +16,10 @@ const QUEUE_MARKER = "codexLinuxHydexOffloadQueue";
 const CONTROL_MARKER = "codexLinuxHydexOffloadControl";
 const MODEL_CONTROL = "codexLinuxHydexOffloadModelControl";
 const MODEL_REQUEST = "codexLinuxHydexOffloadModels";
+const MODEL_REQUEST_REGISTRATION =
+  `;if(this.hostId===\`local\`&&this.transport!=null){globalThis.${MODEL_REQUEST}=id=>id===void 0?` +
+  `this.sendRequest(\`hydex/offloadModels/read\`):this.sendRequest(\`hydex/offloadModels/select\`,{id});` +
+  `if(typeof window!==\`undefined\`)queueMicrotask(()=>window.dispatchEvent(new Event(\`hydex-offload-model-bridge-ready\`)))}`;
 const NEXT_TURN_MARKER = "codexLinuxHydexOffloadNextTurn";
 const PRODUCT_MODE_LABEL_MARKER = "codexLinuxHydexProductModeLabel";
 const PRODUCT_MODE_SELECTED_LABEL_MARKER = "codexLinuxHydexProductModeSelectedLabel";
@@ -50,11 +54,18 @@ function nextTurnUpdaterMatches(source) {
   return [...source.matchAll(hook)].flatMap(match => {
     const owner = enclosingFunction(source, match.index);
     if (!owner) return [];
-    const returned = new RegExp(`\\{modelSettings:${match[1]},setDefaultModelAndReasoningEffort:${match[2]},setModelAndReasoningEffort:${match[3]},selectComposerModelAndReasoningEffort:(${IDENT})\\}`, "g");
+    const returned = new RegExp(String.raw`\{(?:permissions:${IDENT},)?modelSettings:${match[1]},setDefaultModelAndReasoningEffort:${match[2]},setModelAndReasoningEffort:${match[3]}` +
+      String.raw`(?<selection>,selectComposerModelAndReasoningEffort:(?:${IDENT}\}|function\())`, "g");
     const results = [...owner.region.matchAll(returned)];
     if (results.length !== 1 || owner.start + results[0].index <= match.index) return [];
-    if (match[5] && !new RegExp(`\\{conversationId:${escapeRegExp(match[5])},cwdOverride:${IDENT},hostId:${IDENT}\\}=${IDENT}`).test(owner.region)) return [];
-    return [{start: owner.start + results[0].index, original: results[0][0],
+    if (match[5]) {
+      const identity = `conversationId:${escapeRegExp(match[5])},cwdOverride:${IDENT},hostId:${IDENT}`;
+      const ownerInput = new RegExp(String.raw`\{${identity}\}=${IDENT}|^function(?: ${IDENT})?\(\{${identity},queuedModel:${IDENT}\}\)\{`);
+      if (!ownerInput.test(owner.region)) return [];
+    }
+    const result = results[0];
+    const propertyOffset = result[0].endsWith("}") ? result[0].length - 1 : result[0].indexOf(result.groups.selection);
+    return [{insertion: owner.start + result.index + propertyOffset,
       setter: match[4] ?? "codexLinuxHydexNextTurnSetter",
       captureAt: match[5] ? match.index + match[0].indexOf("}=") : null}];
   });
@@ -68,10 +79,10 @@ function applyHydexNextTurnUpdaterPatch(source) {
   if (source.includes(NEXT_TURN_MARKER)) return source;
   const matches = nextTurnUpdaterMatches(source);
   if (matches.length !== 1) { warn(`Expected one next-turn updater owner, found ${matches.length}`, "Hydex next-turn updater"); return source; }
-  const m = matches[0], replacement = m.original.slice(0,-1) + `,/*${NEXT_TURN_MARKER}*/setModelAndReasoningEffortForNextTurn:${m.setter}}`;
-  const beforeResult = m.captureAt == null ? source.slice(0, m.start) :
-    source.slice(0, m.captureAt) + `,setModelAndReasoningEffortForNextTurn:${m.setter}` + source.slice(m.captureAt, m.start);
-  return beforeResult + replacement + source.slice(m.start+m.original.length);
+  const {insertion, setter, captureAt} = matches[0];
+  const beforeResult = captureAt == null ? source.slice(0, insertion) :
+    source.slice(0, captureAt) + `,setModelAndReasoningEffortForNextTurn:${setter}` + source.slice(captureAt, insertion);
+  return beforeResult + `,/*${NEXT_TURN_MARKER}*/setModelAndReasoningEffortForNextTurn:${setter}` + source.slice(insertion);
 }
 
 function patchMatchingAssets(extractedDir, candidate, patch, description) {
@@ -271,31 +282,50 @@ function requestBridgeMatches(source) {
 }
 
 function matchesHydexRequestBridgeContract(source) {
-  return source.includes(REQUEST_MARKER)
-    ? source.includes("codexLinuxHydexFullLocalConfigured") && source.includes("force_full") &&
-      source.includes(QUEUE_MARKER) && source.includes(MODEL_REQUEST)
-    : requestBridgeMatches(source).length === 1;
+  if (source.includes(REQUEST_MARKER)) {
+    return source.includes("codexLinuxHydexFullLocalConfigured") && source.includes("force_full") &&
+      source.includes(QUEUE_MARKER) && source.includes(MODEL_REQUEST_REGISTRATION);
+  }
+  return requestBridgeAnchors(source) != null;
+}
+
+function requestBridgeAnchors(source) {
+  const requests = requestBridgeMatches(source);
+  if (requests.length !== 1) return null;
+  const [request] = requests;
+  const offset = Math.max(0, request.index - 24_000);
+  const prefix = source.slice(offset, request.index);
+  const classes = [...prefix.matchAll(new RegExp(String.raw`\bclass ${IDENT}\{`, "g"))];
+  const owner = classes.reverse().find(match =>
+    findMatchingBrace(source, offset + match.index + match[0].length - 1) > request.index);
+  if (!owner) return null;
+
+  const bodyStart = owner.index + owner[0].length;
+  const constructorPattern = new RegExp(String.raw`\bconstructor\((?<host>${IDENT}),(?<transport>${IDENT})(?:=null)?(?:,[^{};]{1,160})?\)\{` +
+    String.raw`this\.hostId=\k<host>,this\.transport=\k<transport>,this\.useHostRequestScheduler=${IDENT},this\.getThreadAccess=${IDENT},this\.getRequestRejection=${IDENT}(?:,this\.deleteCloudThread=${IDENT})?\}`, "g");
+  const constructors = [...prefix.slice(bodyStart).matchAll(constructorPattern)];
+  if (constructors.length !== 1) return null;
+  const [constructor] = constructors;
+  return {request, constructorEnd: offset + bodyStart + constructor.index + constructor[0].length - 1};
 }
 
 function applyHydexRequestBridgePatch(source) {
   if (source.includes(REQUEST_MARKER)) return source;
 
-  const matches = requestBridgeMatches(source);
-  if (matches.length !== 1) {
+  const anchors = requestBridgeAnchors(source);
+  if (!anchors) {
     warn(
-      `Expected one app-server request bridge, found ${matches.length}`,
+      "Expected one app-server dispatcher and its request client constructor",
       "Hydex offload request bridge patch",
     );
     return source;
   }
 
-  const [match] = matches;
+  const {request: match, constructorEnd} = anchors;
   const methodVar = match[1];
   const paramsVar = match[2];
   const defaultDispatchContext = match[4] ? "&&" + match[4] + "==null" : "";
   const injection =
-    `if((this.hostId===\`local\`||(this.hostId==null&&!globalThis.${MODEL_REQUEST}))${defaultDispatchContext}){globalThis.${MODEL_REQUEST}=id=>id===void 0?` +
-    `this.sendRequest(\`hydex/offloadModels/read\`):this.sendRequest(\`hydex/offloadModels/select\`,{id})}` +
     // Queue add can start an idle thread immediately. Apply routing first; unknown
     // override fields on queue requests would otherwise be silently ignored.
     `if((this.hostId==null||this.hostId===\`local\`)&&` +
@@ -317,9 +347,9 @@ function applyHydexRequestBridgePatch(source) {
     `if(f===\`force_full\`||(f!==\`force_on\`&&f!==\`force_off\`&&globalThis.codexLinuxHydexFullLocalConfigured===!0))` +
     `${paramsVar}={...${paramsVar},config:{...${paramsVar}.config,"model_offload.enabled":!0,"model_offload.mode":\`full\`}}}`;
 
-  return source.slice(0, match.index + match[0].length) +
-    injection +
-    source.slice(match.index + match[0].length);
+  const requestStart = match.index + match[0].length;
+  return source.slice(0, constructorEnd) + MODEL_REQUEST_REGISTRATION +
+    source.slice(constructorEnd, requestStart) + injection + source.slice(requestStart);
 }
 
 function composerSignaturePattern() {
@@ -334,7 +364,7 @@ function composerContractMatches(source) {
   ];
   return signatures.flatMap(({match, direct, bindings})=>{
     const props=bindings.split(",").map(item=>item.split(":"));
-    const allowed=new Set(["serviceTierDefaults","allowAeonDraftModelSelection","conversationId","hasThreadResumeFailed","hideLabel","fitLabel","leadingAccessory","home","isCodexHome","surfacePlacement","permissionsCwdOverride","permissionsHostId"]);
+    const allowed=new Set(["serviceTierDefaults","allowAeonDraftModelSelection","conversationId","hasThreadResumeFailed","queueDuringResume","hideLabel","fitLabel","leadingAccessory","home","isCodexHome","surfacePlacement","permissionsCwdOverride","permissionsHostId"]);
     const bindingPattern = new RegExp(`^(${IDENT})(?:=![01])?$`);
     if (props.some(parts=>parts.length!==2 || !allowed.has(parts[0]) || !bindingPattern.test(parts[1])) || new Set(props.map(p=>p[0])).size!==props.length) return [];
     const values=Object.fromEntries(props.map(([name,binding])=>[name,binding.match(bindingPattern)[1]]));
@@ -379,7 +409,7 @@ function applyHydexComposerControlPatch(source) {
   const {conversationId:conversationVar,permissionsHostId:hostVar,permissionsCwdOverride:cwdVar}=signature.props;
   const selector = String.raw`,\{modelSettings:(${IDENT}),selectComposerModelAndReasoningEffort:${IDENT},setDefaultModelAndReasoningEffort:${IDENT}(?:,setModelAndReasoningEffort:${IDENT})?\}=\1`;
   const selectPattern = signature.direct
-    ? String.raw`[,;](${IDENT})=${IDENT}\.${IDENT}\(\{conversationId:${escapeRegExp(conversationVar)},cwdOverride:${escapeRegExp(cwdVar)},hostId:${escapeRegExp(hostVar)}\}\)`
+    ? String.raw`[,;](${IDENT})=${IDENT}\.${IDENT}\(\{conversationId:${escapeRegExp(conversationVar)},cwdOverride:${escapeRegExp(cwdVar)},hostId:${escapeRegExp(hostVar)}(?:,queuedModel:${IDENT}\?\.model)?\}\)`
     : String.raw`let (${IDENT})=(?:\(0,${IDENT}\.${IDENT}\)|${IDENT})\(${IDENT}\)`;
   const selections=[...region.matchAll(new RegExp(selectPattern+selector,"g"))];
   const tail=signature.direct

@@ -99,13 +99,19 @@ function patchSidebarSources(source, preferenceModule) {
 
     // Some callers request all project groups. Keep the visibility preference
     // authoritative for a projection in Hydex mode.
-    const projection = requireOne(body,
-      new RegExp(String.raw`\(\{sidebarMode:(?<mode>${ID}),mode:${ID},includeAllProjects:(?<all>${ID})=!1,chatGptSource:${ID},recentChatFilters:${ID}\},\{get:(?<get>${ID})\}\)=>\{let\{source:${ID},mode:${ID},conversationFilter:${ID},workVisibility:${ID},loadHistory:${ID},includeChatGptProjects:(?<include>${ID}),`, "g"),
-      "project projection");
-    const { all, include } = projection.groups;
+    const projectionParams = String.raw`\{sidebarMode:(?<mode>${ID}),mode:${ID},includeAllProjects:(?<all>${ID})=!1,chatGptSource:${ID},recentChatFilters:${ID}\}`;
+    const projectionState = String.raw`\{let(?: ${ID}(?:,${ID}){0,8},)?\{source:${ID},mode:${ID},conversationFilter:${ID},workVisibility:${ID},loadHistory:${ID},includeChatGptProjects:(?<include>${ID}),`;
+    const projectionPatterns = [
+      new RegExp(String.raw`\(${projectionParams},\{get:(?<get>${ID})\}\)=>${projectionState}`, "g"),
+      new RegExp(String.raw`function\((?<get>${ID}),${projectionParams}\)${projectionState}`, "g"),
+    ];
+    const projections = projectionPatterns.flatMap(pattern => [...body.matchAll(pattern)]);
+    if (projections.length !== 1) throw Error(`Hydex sidebar: expected one project projection, found ${projections.length}`);
+    const [projection] = projections;
+    const {all, include, mode: projectionMode, get: projectionGet} = projection.groups;
     const visible = new RegExp(String.raw`(?<![\w$.])(?:${include}\|\|${all}|${all}\|\|${include})(?![\w$])`, "g");
-    const restrictProjection = `${restriction}(${projection.groups.mode},${projection.groups.get})`;
-    const projectionStart = projection.index + projection[0].indexOf("=>{") + 2;
+    const restrictProjection = `${restriction}(${projectionMode},${projectionGet})`;
+    const projectionStart = projection.index + projection[0].indexOf("{let");
     const projectionEnd = findMatchingBrace(body,projectionStart);
     if (projectionEnd < 0) throw Error("Hydex sidebar: project projection body missing");
     const projectionBody = body.slice(projectionStart,projectionEnd+1);

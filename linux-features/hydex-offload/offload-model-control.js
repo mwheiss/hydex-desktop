@@ -46,10 +46,12 @@ module.exports = function createOffloadModelControl(React, jsx) {
         if (typeof globalThis.codexLinuxHydexOffloadModels === "function") void update();
       };
       refresh();
+      window.addEventListener("hydex-offload-model-bridge-ready", refresh);
       window.addEventListener("focus", refresh);
       window.addEventListener("storage", refresh);
       return () => {
         request.current++;
+        window.removeEventListener("hydex-offload-model-bridge-ready", refresh);
         window.removeEventListener("focus", refresh);
         window.removeEventListener("storage", refresh);
       };

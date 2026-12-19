@@ -44,13 +44,20 @@ const {
 
 const stageHook = path.join(__dirname, "stage.sh");
 
-function requestBridgeFixture() {
+function requestBridgeFixture({current = false} = {}) {
+  const constructor = current
+    ? "constructor(e,t=null,n=!1,r=()=>void 0,i,a){this.hostId=e,this.transport=t,this.useHostRequestScheduler=n,this.getThreadAccess=r,this.getRequestRejection=i,this.deleteCloudThread=a}"
+    : "constructor(e,t=null,n=!1,r=()=>void 0,i){this.hostId=e,this.transport=t,this.useHostRequestScheduler=n,this.getThreadAccess=r,this.getRequestRejection=i}";
+  const sendRequest = current
+    ? 'async sendRequest(e,t,n,r){if(null==this.transport)throw Error("AppServerRequestClient is missing a message dispatcher");let i=n??defaults;return"config/read"===e&&null==r?this.sendConfigReadRequest(t,i):this.enqueueRequest(e,t,i,r)}'
+    : "async sendRequest(e,t,n){if(this.dispatchMessage==null)throw Error(`AppServerRequestClient is missing a message dispatcher`);return e===`config/read`?this.sendConfigReadRequest(t,n):this.enqueueRequest(e,t,n)}";
   return [
     "class AppServerClient{",
-    "constructor(){this.dispatchMessage=()=>{}}",
+    "dispatchMessage=()=>{};",
+    constructor,
     "sendConfigReadRequest(e,t){return{method:`config/read`,params:e,options:t}}",
     "enqueueRequest(e,t,n){return{method:e,params:t,options:n}}",
-    "async sendRequest(e,t,n){if(this.dispatchMessage==null)throw Error(`AppServerRequestClient is missing a message dispatcher`);return e===`config/read`?this.sendConfigReadRequest(t,n):this.enqueueRequest(e,t,n)}",
+    sendRequest,
     "}",
   ].join("");
 }
@@ -655,7 +662,7 @@ test("ambiguous request bridges warn and remain byte-identical", () => {
 
   assert.equal(value, source);
   assert.deepEqual(warnings, [
-    "WARN: Expected one app-server request bridge, found 2 - skipping Hydex offload request bridge patch",
+    "WARN: Expected one app-server dispatcher and its request client constructor - skipping Hydex offload request bridge patch",
   ]);
 });
 
@@ -1245,21 +1252,38 @@ test("composer control is only rendered for local hosts", () => {
   }
 });
 
-test("model picker reads and selects only through the local request client", async () => {
-  const context = {};
-  const Client = vm.runInNewContext(applyHydexRequestBridgePatch(requestBridgeFixture()) + ";AppServerClient", context);
-  const remote = new Client();
-  remote.hostId = "remote-host";
-  await remote.sendRequest("thread/list", {});
+test("model picker registers its local client before any request", async () => {
+  const window = new EventTarget();
+  const context = {window, Event, queueMicrotask, defaults:{}};
+  const ready = [];
+  window.addEventListener("hydex-offload-model-bridge-ready", () => ready.push(context.codexLinuxHydexOffloadModels));
+  const patched = applyPatchTwice(applyHydexRequestBridgePatch, requestBridgeFixture({current:true}));
+  const Client = vm.runInNewContext(patched + ";AppServerClient", context);
+  new Client("remote-host", {});
+  new Client(undefined, {});
+  new Client("local");
   assert.equal(context.codexLinuxHydexOffloadModels, undefined);
 
-  const local = new Client();
-  local.hostId = "local";
-  await local.sendRequest("thread/list", {});
+  const local = new Client("local", {});
+  const bridge = context.codexLinuxHydexOffloadModels;
+  assert.equal(typeof bridge, "function");
+  new Client("remote-host", {});
+  assert.equal(context.codexLinuxHydexOffloadModels, bridge);
+  const contextOnly = {};
+  local.enqueueRequest = (method, params, options, scope) => ({ method, params, scope });
+  const scoped = await local.sendRequest("config/read", {}, undefined, contextOnly);
+  assert.equal(scoped.scope, contextOnly);
+  assert.deepEqual(ready, [bridge]);
   assert.equal((await context.codexLinuxHydexOffloadModels()).method, "hydex/offloadModels/read");
   const select = await context.codexLinuxHydexOffloadModels("kimi-k3.1-pro");
   assert.equal(select.method, "hydex/offloadModels/select");
   assert.equal(select.params.id, "kimi-k3.1-pro");
+});
+
+test("model picker refuses a dispatcher whose owning constructor drifted", () => {
+  const drifted = requestBridgeFixture({current:true}).replace("this.hostId=e,this.transport=t", "this.hostId=t,this.transport=e");
+  assert.equal(matchesHydexRequestBridgeContract(drifted), false);
+  assert.equal(captureWarnings(() => applyHydexRequestBridgePatch(drifted)).value, drifted);
 });
 
 test("model picker shows the saved model and reports a rejected selection", async () => {
@@ -1286,19 +1310,15 @@ test("model picker shows the saved model and reports a rejected selection", asyn
   };
   const calls = [];
   let allowSelection = false;
+  const window = Object.assign(new EventTarget(), {innerWidth:900, innerHeight:700});
   const context = {
     React: react,
     jsx: {
       jsx: (type, props) => ({ type, props }),
       jsxs: (type, props) => ({ type, props }),
     },
-    window: { addEventListener() {}, removeEventListener() {} },
-    async codexLinuxHydexOffloadModels(id) {
-      calls.push(id);
-      if (id === undefined) return catalog;
-      if (!allowSelection) throw new Error("Add the SwissAI key first.");
-      return { ...catalog, selected: id };
-    },
+    window,
+    requestAnimationFrame: (fn) => fn(),
   };
   const patched = applyHydexComposerControlPatch(localComposerFixture());
   const start = patched.indexOf("const codexLinuxHydexOffloadModelControl=");
@@ -1314,8 +1334,28 @@ test("model picker shows the saved model and reports a rejected selection", asyn
   const flushed = () => new Promise(setImmediate);
   render();
   const cleanup = effects[0]();
-  await flushed();
   let [button, menu] = render();
+  button.props.ref.current = { getBoundingClientRect: () => ({left:0, top:50}), focus() {} };
+  let open = false;
+  menu.props.ref.current = {
+    matches: () => open,
+    style: {},
+    showPopover: () => { open = true; },
+    hidePopover: () => { open = false; },
+    querySelector: () => null,
+  };
+  button.props.onClick();
+  assert.match(render()[1].props.children[0].props.children, /still connecting/);
+  context.codexLinuxHydexOffloadModels = async (id) => {
+    calls.push(id);
+    if (id === undefined) return catalog;
+    if (!allowSelection) throw new Error("Add the SwissAI key first.");
+    return { ...catalog, selected: id };
+  };
+  window.dispatchEvent(new Event("hydex-offload-model-bridge-ready"));
+  await flushed();
+  [button, menu] = render();
+  assert.equal(menu.props.children[0], null);
   assert.equal(button.props.title, "Configured provider");
   const kimiOption = menu.props.children[3];
   assert.equal(kimiOption.props.children[0].props.children[0], "Kimi K3.1 Pro");
@@ -1335,6 +1375,8 @@ test("model picker shows the saved model and reports a rejected selection", asyn
   assert.equal(menu.props.children[3].props["aria-checked"], true);
   assert.deepEqual(calls, [undefined, "kimi-k3.1-pro", "kimi-k3.1-pro"]);
   cleanup();
+  window.dispatchEvent(new Event("hydex-offload-model-bridge-ready"));
+  assert.equal(calls.length, 3);
 });
 
 test("queued submissions apply the current Hydex routing before they can start", async () => {
@@ -1646,11 +1688,21 @@ test("the current named picker retains the native return and captures the next-t
     'let label="composer.intelligenceDropdown.tooltip",menu=(0,jsx.jsx)(Menu,{label});',
     'return fit&&!hide?(0,jsx.jsx)(Components.Frame,{className:"native",label:label,leading:leading,children:menu}):menu}',
   ].join("");
-  const patched = applyPatchTwice(applyHydexComposerControlPatch, current);
-  new vm.Script(patched);
-  assert.ok(patched.includes(NEXT_TURN_MARKER));
-  assert.ok(patched.includes("codexLinuxHydexOffloadModelControl"));
-  assert.equal(applyHydexComposerControlPatch(current.replace("):menu}", "):other}")).includes(CONTROL_MARKER), false);
+  const queued = current
+    .replace("function modelSelection(e){let{conversationId:id,cwdOverride:cwd,hostId:host}=e,",
+      "function modelSelection({conversationId:id,cwdOverride:cwd,hostId:host,queuedModel:model}){let ")
+    .replace("return{modelSettings:", "return{permissions:permissions,modelSettings:")
+    .replace(",selectComposerModelAndReasoningEffort:select}}", ",selectComposerModelAndReasoningEffort:function(){}}}")
+    .replace("hasThreadResumeFailed:failed=!1,", "hasThreadResumeFailed:failed=!1,queueDuringResume:queued=!1,")
+    .replace("wrapper.o({conversationId:id,cwdOverride:cwd,hostId:host})",
+      "wrapper.o({conversationId:id,cwdOverride:cwd,hostId:host,queuedModel:preview?.model})");
+  for (const source of [current, queued]) {
+    const patched = applyPatchTwice(applyHydexComposerControlPatch, source);
+    new vm.Script(patched);
+    assert.ok(patched.includes(NEXT_TURN_MARKER));
+    assert.ok(patched.includes("codexLinuxHydexOffloadModelControl"));
+    assert.equal(applyHydexComposerControlPatch(source.replace("):menu}", "):other}")).includes(CONTROL_MARKER), false);
+  }
 });
 
 test("the signed submit gate without a quota slot preserves provider and policy checks", () => {

@@ -158,7 +158,12 @@ test("the signed sidebar uses direct persisted settings while retaining other Re
   withFixtures((extracted,sidebar,settings) => {
     const currentSidebar = sidebarSource.replace("(0,store.m3)", "store.m")
       .replace("(0,projects.allowed)(mode)", "read(projects.allowed,mode)")
-      .replace("return items}", 'items.push({id:"other-files"});return items}');
+      .replace("return items}", 'items.push({id:"other-files"});return items}')
+      .replace("(({sidebarMode:mode,mode:grouping,includeAllProjects:all=!1,chatGptSource:chat,recentChatFilters:filters},{get:read})=>{",
+        "((args,context)=>(function(read,{sidebarMode:mode,mode:grouping,includeAllProjects:all=!1,chatGptSource:chat,recentChatFilters:filters}){")
+      .replace("let{source:kind,", "let a,b,c,{source:kind,")
+      .replace("codexThreads:filters.codex?read(projects.threads):[]}});",
+        "codexThreads:filters.codex?read(projects.threads):[]}})(context.get,args));");
     const currentSettings = settingsSource.replace("(0,hooks.gh)(root.u)", "hooks.g(root.u)")
       .replace("(0,strings.useIntl)()", "strings.useIntl()")
       .replace("(0,platform.usePlatform)()", "platform.usePlatform()")
