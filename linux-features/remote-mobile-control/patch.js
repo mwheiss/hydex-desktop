@@ -13,9 +13,11 @@ const DEVICE_KEY_IDENT = "[A-Za-z_$][\\w$]*";
 const MEMBER_CALLEE = `(?:\\(0,${DEVICE_KEY_IDENT}\\.${DEVICE_KEY_IDENT}\\)|${DEVICE_KEY_IDENT}\\.${DEVICE_KEY_IDENT})`;
 
 // Verify the signed provider and its native addon at the package boundary.
-function deviceKeyBasePattern(flags = "u") {
+function deviceKeyBasePattern(flags = "u", moduleExport = false) {
+  const head = moduleExport ? `(?<baseExport>${DEVICE_KEY_IDENT}):class` : `class (?<baseClass>${DEVICE_KEY_IDENT})`;
+  const loader = moduleExport ? `${DEVICE_KEY_IDENT}\\.${DEVICE_KEY_IDENT}` : DEVICE_KEY_IDENT;
   return new RegExp(
-    `class (?<baseClass>${DEVICE_KEY_IDENT})\\{resourcesPath;addon=null;` +
+    `${head}\\{resourcesPath;addon=null;` +
       `constructor\\((?<constructorArg>${DEVICE_KEY_IDENT})\\)\\{this\\.resourcesPath=\\k<constructorArg>\\}` +
       `createDeviceKey\\((?<createArg>${DEVICE_KEY_IDENT})\\)\\{return this\\.getAddon\\(\\)\\.createDeviceKey\\(\\k<createArg>\\?\\?"hardware_only"\\)\\}` +
       `deleteDeviceKey\\((?<deleteArg>${DEVICE_KEY_IDENT})\\)\\{return this\\.getAddon\\(\\)\\.deleteDeviceKey\\(\\k<deleteArg>\\)\\}` +
@@ -26,7 +28,7 @@ function deviceKeyBasePattern(flags = "u") {
       `return \\k<installFn>\\(\\k<installArg>,\\k<fallbackArg>\\)\\}` +
       `signBytes\\((?<bytesKeyArg>${DEVICE_KEY_IDENT}),(?<bytesArg>${DEVICE_KEY_IDENT})\\)\\{return this\\.getAddon\\(\\)\\.signDeviceKey\\(\\k<bytesKeyArg>,\\k<bytesArg>\\)\\}` +
       `getAddon\\(\\)\\{return null==this\\.addon&&\\(this\\.addon=${DEVICE_KEY_IDENT}\\.parse\\(` +
-      `(?<loader>${DEVICE_KEY_IDENT})\\(this\\.resourcesPath\\)\\)\\),this\\.addon\\}\\}`,
+      `(?<loader>${loader})\\(this\\.resourcesPath\\)\\)\\),this\\.addon\\}\\}`,
     flags,
   );
 }
@@ -115,19 +117,23 @@ function validateNativeDeviceKeyProvider(extractedDir) {
   ).filter(source => source.includes('"remote-control-device-key.node"'));
   if (owners.length !== 1) throw new PatchIntegrityError("Expected one native device-key addon owner");
   const [source] = owners;
-  const bases = [...source.matchAll(deviceKeyBasePattern("gu"))];
+  const bases = [...source.matchAll(deviceKeyBasePattern("gu")), ...source.matchAll(deviceKeyBasePattern("gu", true))];
   if (bases.length !== 1 || /codexLinuxRemoteControlDeviceKey(?:Client|Addon)/u.test(source)) {
     throw new PatchIntegrityError("The signed device-key provider or its native policy was replaced");
   }
-  const { baseClass, loader } = bases[0].groups;
-  const loadNative = new RegExp(
-    String.raw`function ${escapeRegExp(loader)}\((?<root>${DEVICE_KEY_IDENT})\)\{if\(null==\k<root>\)throw Error\("Device keys require resourcesPath"\);return ${DEVICE_KEY_IDENT}\(\(0,${DEVICE_KEY_IDENT}\.join\)\(\k<root>,"native","remote-control-device-key\.node"\)\)\}`,
-    "gu",
-  );
-  const loaders = [...source.matchAll(loadNative)];
-  const providers = [...source.matchAll(deviceKeyProviderPattern(baseClass, "gu"))];
-  if (loaders.length !== 1 || loaders[0].index >= bases[0].index ||
-      providers.length !== 1 || providers[0].index <= bases[0].index) {
+  const [base] = bases;
+  const {baseClass, loader, baseExport} = base.groups;
+  const loadNativeBody = String.raw`\((?<root>${DEVICE_KEY_IDENT})\)\{if\(null==\k<root>\)throw Error\("Device keys require resourcesPath"\);return ${DEVICE_KEY_IDENT}\(\(0,${DEVICE_KEY_IDENT}\.join\)\(\k<root>,"native","remote-control-device-key\.node"\)\)\}`;
+  const providers = [];
+  if (baseExport) {
+    providers.push(...resolveNativeDeviceKeyModules(source, base, baseExport, loader, loadNativeBody));
+  } else {
+    const loaders = [...source.matchAll(new RegExp(`function ${escapeRegExp(loader)}${loadNativeBody}`, "gu"))];
+    if (loaders.length === 1 && loaders[0].index < base.index) {
+      providers.push(...source.matchAll(deviceKeyProviderPattern(baseClass, "gu")));
+    }
+  }
+  if (providers.length !== 1 || providers[0].index <= base.index) {
     throw new PatchIntegrityError("Native device-key loading and signing must share the upstream provider");
   }
   const providerClass = escapeRegExp(providers[0].groups.providerClass);
@@ -138,6 +144,41 @@ function validateNativeDeviceKeyProvider(extractedDir) {
     throw new PatchIntegrityError("Native device-key enrollment must use the signed constructor");
   }
   return { matched: true, changed: false };
+}
+
+function deviceKeyMainFactoryAt(source, index) {
+  const header = new RegExp(String.raw`(?:[},]|modules=\{)(?<id>\d+)\(${DEVICE_KEY_IDENT},(?<exports>${DEVICE_KEY_IDENT}),(?<loader>${DEVICE_KEY_IDENT})\)\{`, "gu");
+  for (const m of [...source.slice(0,index).matchAll(header)].reverse()) {
+    const start = m.index + m[0].length;
+    const end = findMatchingBrace(source,start-1);
+    if (index < end) return {...m.groups, start, end, body:source.slice(start,end)};
+  }
+  return null;
+}
+
+function resolveNativeDeviceKeyModules(source, base, baseExport, loader, loadNativeBody) {
+  const baseModule = deviceKeyMainFactoryAt(source,base.index);
+  const loaderModule = deviceKeyMainFactoryAt(source,source.indexOf('"remote-control-device-key.node"'));
+  if (!baseModule || !loaderModule) return [];
+  const [loaderNamespace, loaderExport] = loader.split(".").map(escapeRegExp);
+  const importSource = (moduleId, moduleLoader, namespace) =>
+    String.raw`(?<![\w$.])${namespace}=${escapeRegExp(moduleLoader)}\(${moduleId}\)`;
+  const count = (body, pattern) => [...body.matchAll(new RegExp(pattern,"gu"))].length;
+  const exported = (module, signature) =>
+    String.raw`${escapeRegExp(module.loader)}\.d\(${escapeRegExp(module.exports)},\{\},\{${signature}`;
+  if (count(baseModule.body, exported(baseModule, `${escapeRegExp(baseExport)}:class`)) !== 1 ||
+      count(baseModule.body, importSource(loaderModule.id,baseModule.loader,loaderNamespace)) !== 1 ||
+      count(loaderModule.body, exported(loaderModule, `${loaderExport}:function${loadNativeBody}`)) !== 1) {
+    return [];
+  }
+  const namespaces = new Set([...source.matchAll(new RegExp(String.raw`(?<![\w$.])(?<namespace>${DEVICE_KEY_IDENT})=${DEVICE_KEY_IDENT}\(${baseModule.id}\)`, "gu"))]
+    .map(match=>match.groups.namespace));
+  return [...namespaces].flatMap(namespace=>
+    [...source.matchAll(deviceKeyProviderPattern(`${namespace}.${baseExport}`, "gu"))].filter(provider=>{
+      const module = deviceKeyMainFactoryAt(source,provider.index);
+      return module && count(source.slice(module.start,provider.index),
+        importSource(baseModule.id,module.loader,escapeRegExp(namespace))) === 1;
+    }));
 }
 
 const REMOTE_CONTROL_KEY_MATERIAL_403_MESSAGE =

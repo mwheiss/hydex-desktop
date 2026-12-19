@@ -1273,7 +1273,21 @@ test("device keys always use the native provider and default protection policy",
   fs.writeFileSync(file,direct);
   assert.deepEqual(validateNativeDeviceKeyProvider(app),{matched:true,changed:false});
   assert.equal(fs.readFileSync(file,"utf8"),direct);
+  const baseStart = direct.indexOf("class wVBase{");
+  const baseEnd = direct.indexOf("class wVInstallation");
+  const loaderStart = direct.indexOf("function wVLoad(");
+  const providerStart = direct.indexOf("let CV=");
+  const moduleLoader = direct.slice(loaderStart,baseStart).replace("function wVLoad","function");
+  const moduleBase = direct.slice(baseStart,baseEnd).replace("class wVBase{","w:class{").replace("wVLoad(this.resourcesPath)","Loader.load(this.resourcesPath)");
+  const moduleProvider = direct.slice(providerStart,direct.indexOf("var tY=")).replace("extends wVBase","extends Base.w");
+  const split = `exports.modules={1(e,t,r){r.d(t,{},{load:${moduleLoader}})},` +
+    `2(e,t,r){let Loader=r(1);r.d(t,{},{${moduleBase}})},3(e,t,r){let Base=r(2);${moduleProvider}}};`;
+  fs.writeFileSync(file,split);
+  assert.deepEqual(validateNativeDeviceKeyProvider(app),{matched:true,changed:false});
+  assert.equal(fs.readFileSync(file,"utf8"),split);
   for (const invalid of [
+    split.replace("Loader=r(1)","Loader=r(4)"),
+    split.replace("Base=r(2)","Base=r(4)"),
     source.replace("hardware_only", "other"),
     direct.replace("resourcesPath:process.resourcesPath", "resourcesPath:untrustedPath"),
     source.replace("remote-control-device-key.node", "other.node"),
@@ -1590,7 +1604,9 @@ test("Linux Desktop app-server utility uses the persistent socket and normalizes
       ({ id }) => id === "linux-remote-mobile-app-server-remote-control",
     );
     fs.writeFileSync(main, source);
-    fs.writeFileSync(utility, source.replace('...e.startupCommand?.args??[]', '...e.extraArgs'));
+    const unsupported = source.replace("e.startupCommand?.args??[]", "e.extraArgs");
+    assert.notEqual(unsupported, source);
+    fs.writeFileSync(utility, unsupported);
     assert.throws(() => descriptor.apply(tempApp), { code: "PATCH_INTEGRITY_FAILURE" });
     assert.equal(fs.readFileSync(main, "utf8"), source);
 
